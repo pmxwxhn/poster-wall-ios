@@ -41,7 +41,7 @@ final class APIClient {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "pw.endpoint.mode"); Task { _ = await resolve() } }
     }
     var wanAddress: String {
-        get { Keychain.get("pw.wan") ?? "" }
+        get { Keychain.get("pw.wan") ?? "http://zhouzq.asia:8899" }
         set { Keychain.set(newValue, for: "pw.wan") }
     }
     var customAddress: String {
@@ -133,7 +133,9 @@ final class APIClient {
         req.cachePolicy = .reloadIgnoringLocalCacheData
         do {
             let (_, resp) = try await session.data(for: req)
-            return (resp as? HTTPURLResponse)?.statusCode == 200
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            // 401/302 = 服务在线但需要口令登录，算探测成功
+            return code == 200 || code == 302 || code == 401 || code == 403
         } catch {
             return false
         }
