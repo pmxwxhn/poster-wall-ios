@@ -61,23 +61,24 @@ struct DetailView: View {
     var body: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
-            ZStack(alignment: .top) {
-                backgroundPoster
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        mediaBlock(width: max(0, w - 32))
-                        titleBlock
-                        actionRow
-                        keyInfoCard
-                        genresBlock
-                        synopsisBlock
-                        castBlock
-                        shotsBlock
-                    }
-                    .frame(width: w, alignment: .leading)
-                    .padding(.top, 8)
-                    .padding(.bottom, 60)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    mediaBlock(width: max(0, w - 32))
+                    titleBlock
+                    actionRow
+                    keyInfoCard
+                    genresBlock
+                    synopsisBlock
+                    castBlock
+                    shotsBlock
                 }
+                .frame(width: w, alignment: .leading)
+                .padding(.top, 8)
+                .padding(.bottom, 60)
+            }
+            .frame(width: w, height: geo.size.height)
+            .background {
+                backgroundPoster
             }
         }
         .navigationTitle(work.k)
