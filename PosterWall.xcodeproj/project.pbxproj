@@ -6,6 +6,7 @@
 	objectVersion = 56;
 	objects = {
 	/* Begin PBXBuildFile section */
+		72F48F7171A41BBD5E04DDE9 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C91AF1E2A17B0CCB91A1492 /* OnboardingView.swift */; };
 		6536D6A8D37B15177B68C7CD /* PosterWallApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEFABE14E41BFEB64994E864 /* PosterWallApp.swift */; };
 		2C0DC0F4A31DAE74C788A6E7 /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9ABC8D19F6B4C42C49CFD073 /* APIClient.swift */; };
 		D35FF8814D231F3CA0E829DB /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73B413FF9DAE134F2EAE9D7A /* Keychain.swift */; };
@@ -22,6 +23,7 @@
 		0D385082F35377E522A4970D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8488953D4F1AE88CBC64415C /* Assets.xcassets */; };
 	/* End PBXBuildFile section */
 	/* Begin PBXFileReference section */
+		7C91AF1E2A17B0CCB91A1492 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		FEFABE14E41BFEB64994E864 /* PosterWallApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PosterWallApp.swift; sourceTree = "<group>"; };
 		9ABC8D19F6B4C42C49CFD073 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
 		73B413FF9DAE134F2EAE9D7A /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
@@ -91,6 +93,7 @@
 				BF4040416E138107AB03943E /* SettingsView.swift */,
 				3265F8318788CEF77272242A /* ShotViewer.swift */,
 				2B22C4A7C1CE94921F5B747C /* WallGridView.swift */,
+				7C91AF1E2A17B0CCB91A1492 /* OnboardingView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -182,6 +185,7 @@
 				1AA7BEAA1C32CA6EDF740630 /* SettingsView.swift in Sources */,
 				AAABC5B572CA6C6E67CDCE9F /* ShotViewer.swift in Sources */,
 				87371DC2F5AEEB6E9F25B159 /* WallGridView.swift in Sources */,
+				72F48F7171A41BBD5E04DDE9 /* OnboardingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

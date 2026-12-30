@@ -60,6 +60,11 @@ final class APIClient {
         get { UserDefaults.standard.bool(forKey: "pw.image.saver") }
         set { UserDefaults.standard.set(newValue, forKey: "pw.image.saver") }
     }
+    var lastGoodBase: String {
+        get { UserDefaults.standard.string(forKey: "pw.last_good_base") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "pw.last_good_base") }
+    }
+    var hasSavedCredentials: Bool { !savedUsername.isEmpty && !savedPassword.isEmpty }
     var currentBaseString: String { activeBase.absoluteString }
 
     private init() {
@@ -120,6 +125,7 @@ final class APIClient {
         }
         if let first = results.first(where: { $0.1 }), let u = candidates[safe: first.0] {
             activeBase = u
+            lastGoodBase = u.absoluteString
         } else {
             activeBase = candidates[0]
         }
@@ -127,14 +133,14 @@ final class APIClient {
     }
 
     func probe(_ url: URL, timeout: TimeInterval = 1.0) async -> Bool {
-        let u = url.appendingPathComponent("/wall-data/manifest.json")
+        let u = url.appendingPathComponent("wall-data/manifest.json")
         var req = URLRequest(url: u)
         req.timeoutInterval = timeout
         req.cachePolicy = .reloadIgnoringLocalCacheData
         do {
             let (_, resp) = try await session.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            // 401/302 = 服务在线但需要口令登录，算探测成功
+            // 401/302/403 = 服务在线但需要口令登录，算探测成功
             return code == 200 || code == 302 || code == 401 || code == 403
         } catch {
             return false
@@ -163,7 +169,7 @@ final class APIClient {
         cache: URLRequest.CachePolicy = .useProtocolCachePolicy,
         retryAuth: Bool = true
     ) async throws -> T {
-        let url = activeBase.appendingPathComponent(path)
+        guard let url = absolute(path) else { throw APIError.badURL(path) }
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.cachePolicy = cache
@@ -204,10 +210,19 @@ final class APIClient {
 
     func absolute(_ rel: String) -> URL? {
         if rel.hasPrefix("http://") || rel.hasPrefix("https://") {
-            return URL(string: rel.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rel)
+            return URL(string: rel)
         }
-        let cleaned = rel.hasPrefix("/") ? String(rel.dropFirst()) : rel
-        return URL(string: activeBase.absoluteString + "/" + cleaned)
+        // 拆分路径与查询串，避免把 "?" 编码成 "%3F"（Foundation 的 appendingPathComponent 会误编码）
+        var path = rel
+        var query = ""
+        if let qi = rel.firstIndex(of: "?") {
+            path = String(rel[..<qi])
+            query = String(rel[rel.index(after: qi)...])
+        }
+        let cleaned = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        let base = activeBase.absoluteString
+        let urlStr = query.isEmpty ? (base + "/" + cleaned) : (base + "/" + cleaned + "?" + query)
+        return URL(string: urlStr)
     }
 
     func coverCandidates(_ work: Work, covers: CoversMap, tier: CoverTier, side: CoverSide) -> [URL] {

@@ -1,8 +1,8 @@
-# PosterWall iOS
+# 影视中心（PosterWall iOS）
 
 A native SwiftUI client for a self-hosted personal media poster wall — LAN & remote access.
 
-自建个人媒体海报墙的 iOS 原生客户端，基于 SwiftUI，直接复用服务端已有的静态数据与接口，无需改动后端。
+自建个人媒体海报墙「影视中心」的 iOS 原生客户端，基于 SwiftUI，直接复用服务端已有的静态数据与接口，无需改动后端。首次打开会自动探测局域网与公网站点，连通后再提示登录，登录成功进入主页面。
 
 ---
 
