@@ -7,6 +7,18 @@
 
 ## V0.0.9 — 2026-12-30
 
+### 修复（build 21 · 主页右上角样式 / 进度条拖动 / 全屏自动横屏）
+- **主页右上角按钮样式恢复上一版**：位置仍在导航栏右侧；问题是 iOS 26 会给导航栏工具栏项自动套一层系统 Liquid Glass 共享底，和自己画的胶囊叠成「胶囊套胶囊」走样。现对该工具栏项使用 `.sharedBackgroundVisibility(.hidden)`（iOS 26+，低版本分支保留原样）关掉系统底，恢复上一版自绘毛玻璃胶囊（`ultraThinMaterial` + 描边 + 阴影半径 10 / y 4）
+- **视频进度条不能拖动（根因 + 修复）**：
+  - 根因：MKV 设备端解码在当前机型上不出画面时，看门狗会自动回退 NAS HLS。该 HLS 是 ffmpeg 边转封装边生成的 `event` 播放列表：AVPlayer 拿不到总时长（进度条范围退化成 0~1 秒，拖了也无效），且向前跳转一旦超出已生成的几秒区间就无处可跳，进度会被弹回原位
+  - NAS 端 `/api/wall/hls` 新增**带起点的会话**路由 `/api/wall/hls/:key/:ss/:file`：ffmpeg 以 `-ss ss` 输入定位（定位到附近关键帧、时间戳归零）从第 ss 秒开始转封装；带 `-ss` 的会话不再传 `-reconnect`（它会让 HTTP 输入变成不可字节定位、只能从头顺序丢弃）。实测 ABP-984 从 600s / 3600s 起播的会话，首个播放列表分别 1.7s / 3.2s 返回；播放列表内相对分段地址自动落在同一 `/KEY/SS/` 路径下；旧地址 `/api/wall/hls/:key/:file` 保持兼容
+  - App 端改为**会话偏移**模型：`APIClient.hlsURL(code:source:ss:)` 生成带 ss 的会话地址；`PlayerModel` 用 `hlsBase` 记录会话起点，进度/总时长统一换算为内容时间；续播、设备端回退、拖动到已生成区间之外时，都以目标位置为起点重开 HLS 会话（不再依赖 AVPlayer 对 event 列表做精确 seek）；落在当前会话已生成区间内的快退 / 小幅快进仍用 AVPlayer 直接 seek；总时长沿用设备端解析出的 MKV 时长，不再丢失
+  - 进度条改为自绘 `SeekBar`（DragGesture，30pt 热区、拖动时滑块放大、跟手实时更新），内嵌小窗与全屏共用，不再依赖系统 Slider
+  - 设备端解码引擎加固：`MkvPlayerEngine.seek` 改为主线程同步切代数 + 立即归位时钟（`flush`，失败态补 `flushAndRemoveImage`），后台定位簇，跳转目标之前的帧用 `DoNotDisplay` 只解码不显示；`PlayerModel` 跳转后忽略旧位置时间戳（6 秒宽限），超时自动切 HLS 从目标位置继续；曾渲染失败的片源记入黑名单，之后直接走 HLS，不再每次白等看门狗
+- **点全屏自动横屏**：新增 `PosterWallAppDelegate` 提供方向白名单（主界面固定竖屏）；`PlayerOrientation` 改为「更新白名单 → 整条控制器链 `setNeedsUpdateOfSupportedInterfaceOrientations` → `requestGeometryUpdate`」，转场动画期间被系统拒绝会自动重试；点全屏按钮那一刻就请求横屏（全屏页出现即接近横屏），退出全屏恢复竖屏
+- 版本号 V0.0.9（build 21）
+
+
 ### 修复与重设计（build 19 · 播放器交互 / 无画面回退 / 主页顶栏）
 - **有声音无画面**：设备端解码新增「无画面看门狗」——起播 1.5 秒后时间在走但视频帧计数为 0、或已入队但显示层未进入渲染状态（3 秒）时，自动携带当前进度回退到 NAS HLS；顶部副标题显示「本机解码」标识，便于确认当前走的是哪条链路
 - **NAS HLS 兜底升级为 fMP4 分段**（`-hls_segment_type fmp4`，`EXT-X-MAP init.mp4`），iOS AVPlayer 对 HEVC/H.264 的 fMP4 HLS 兼容性远好于 MPEG-TS，避免回退后「有声音没画面」；实测 playlist 5s 出、`seg_00000.m4s` 200

@@ -563,6 +563,8 @@ final class MkvPlayerEngine {
     private(set) var framesEnqueued = 0
     /// 显示层是否真的在渲染（.rendering）
     var isRendering: Bool { displayLayer.status == .rendering }
+    /// 已解析出的总时长（即使后续因编码不支持而回退 HLS，也能给出总时长）
+    var duration: Double { durationSeconds }
 
     private var timer: DispatchSourceTimer?
 
@@ -586,29 +588,56 @@ final class MkvPlayerEngine {
 
     deinit {
         timer?.cancel()
-        stop()
+        generation += 1
+        closed = true
         reader?.close()
     }
 
     // MARK: 对外控制（主线程调用）
 
+    private func bumpGeneration() -> Int {
+        generation += 1
+        return generation
+    }
+
+    private func ui(_ block: @escaping () -> Void) {
+        if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
+    }
+
+    /// 丢弃已入队/正在显示的旧帧并恢复图层（失败状态需 flushAndRemoveImage 才能重新渲染）
+    private func purgeLayer() {
+        displayLayer.flush()
+        if displayLayer.status == .failed { displayLayer.flushAndRemoveImage() }
+        audioRenderer.flush()
+    }
+
     func prepare(url: URL, startAt: Double, autoplay: Bool, rate: Float) {
+        // 主线程同步切代数并停掉旧画面/旧时钟，旧循环会立刻退出
+        let myGen = bumpGeneration()
+        endedNotified = false
+        lastPTS = startAt
+        observedTime = startAt
+        ui {
+            self.purgeLayer()
+            self.synchronizer.setRate(0, time: CMTime(seconds: max(0, startAt), preferredTimescale: 600))
+        }
         queue.async { [weak self] in
             guard let self = self else { return }
-            self.generation += 1
-            let myGen = self.generation
             self.closed = false
             self.paused = !autoplay
             self.userRate = max(0.25, min(4, rate))
             self.endedNotified = false
-            self.observedTime = 0
+            self.observedTime = startAt
             self.reader?.close()
             self.reader = nil
+            guard self.generation == myGen else { return }
             do {
                 let reader = MkvByteReader(url: url)
                 self.reader = reader
                 try reader.open()
                 let idx = try self.parseIndex(reader)
+                // 先记下总时长：即使后面因编码不支持而降级 HLS，进度条也能拿到总时长
+                if idx.durationSeconds > 0 { self.durationSeconds = max(idx.durationSeconds, 0.1) }
                 guard let v = idx.tracks.first(where: { $0.type == 1 }) else {
                     throw MkvError.unsupported("MKV 中没有视频轨道")
                 }
@@ -617,6 +646,7 @@ final class MkvPlayerEngine {
                 }
                 let vfmt = try MkvCodec.makeVideoFormat(track: v)
                 let afmt = try MkvCodec.makeAudioFormat(track: a)
+                guard self.generation == myGen else { return }
                 self.index = idx
                 self.videoTrack = v
                 self.audioTrack = a
@@ -630,8 +660,7 @@ final class MkvPlayerEngine {
                 self.observedTime = target
                 DispatchQueue.main.async {
                     guard self.generation == myGen else { return }
-                    self.displayLayer.flush()
-                    self.audioRenderer.flush()
+                    self.purgeLayer()
                     self.synchronizer.setRate(0, time: CMTime(seconds: target, preferredTimescale: 600))
                     self.onReady?(self.durationSeconds)
                 }
@@ -646,7 +675,7 @@ final class MkvPlayerEngine {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.paused = false
-            DispatchQueue.main.async {
+            self.ui {
                 guard !self.closed else { return }
                 let t = self.synchronizer.currentTime()
                 self.synchronizer.setRate(self.userRate, time: t)
@@ -659,7 +688,7 @@ final class MkvPlayerEngine {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.paused = true
-            DispatchQueue.main.async {
+            self.ui {
                 let t = self.synchronizer.currentTime()
                 self.synchronizer.setRate(0, time: t)
                 self.onPlaying?(false)
@@ -672,7 +701,7 @@ final class MkvPlayerEngine {
             guard let self = self else { return }
             self.userRate = max(0.25, min(4, r))
             if !self.paused {
-                DispatchQueue.main.async {
+                self.ui {
                     let t = self.synchronizer.currentTime()
                     self.synchronizer.setRate(self.userRate, time: t)
                 }
@@ -680,42 +709,46 @@ final class MkvPlayerEngine {
         }
     }
 
+    /// 跳转：主线程立即把时钟与画面归位到目标时间（进度条秒回位），后台定位簇后从关键帧重新解码，
+    /// 目标之前的帧只解码不显示（DoNotDisplay），避免闪回旧画面
     func seek(to seconds: Double) {
+        let target = min(max(0, seconds), max(0, durationSeconds > 0 ? durationSeconds : seconds))
+        let myGen = bumpGeneration()
+        endedNotified = false
+        lastPTS = target
+        observedTime = target
+        ui {
+            self.purgeLayer()
+            self.synchronizer.setRate(0, time: CMTime(seconds: target, preferredTimescale: 600))
+            self.onTime?(target)
+        }
         queue.async { [weak self] in
             guard let self = self else { return }
             guard let idx = self.index else { return }
-            self.generation += 1
-            let myGen = self.generation
-            self.endedNotified = false
-            let target = min(max(0, seconds), max(0, self.durationSeconds))
+            guard self.generation == myGen else { return }
+            let off = (try? self.locateCluster(target, in: idx)) ?? idx.firstClusterOffset
+            guard self.generation == myGen else { return }
+            self.currentClusterOffset = off
             self.lastPTS = target
             self.observedTime = target
-            let off = (try? self.locateCluster(target, in: idx)) ?? idx.firstClusterOffset
-            self.currentClusterOffset = off
-            DispatchQueue.main.async {
-                guard self.generation == myGen else { return }
-                self.displayLayer.flush()
-                self.audioRenderer.flush()
-                self.synchronizer.setRate(0, time: CMTime(seconds: target, preferredTimescale: 600))
-                self.onTime?(target)
-            }
             self.startLoop(gen: myGen, startOffset: off, autoplay: !self.paused, startTime: target)
         }
     }
 
     func stop() {
+        let myGen = bumpGeneration()
+        ui {
+            guard self.generation == myGen else { return }
+            self.purgeLayer()
+            self.synchronizer.setRate(0, time: .zero)
+            self.onPlaying?(false)
+        }
         queue.async { [weak self] in
             guard let self = self else { return }
-            self.generation += 1
+            guard self.generation == myGen else { return }
             self.closed = true
             self.reader?.close()
             self.reader = nil
-            DispatchQueue.main.async {
-                self.synchronizer.setRate(0, time: .zero)
-                self.displayLayer.flush()
-                self.audioRenderer.flush()
-                self.onPlaying?(false)
-            }
         }
     }
 
@@ -905,6 +938,8 @@ final class MkvPlayerEngine {
         var endReached = false
         var cursor = startCursor
         var lastPtsLocal = startTime
+        // 跳转/续播时：目标时间之前的帧只解码不显示（保证解码参考帧完整，同时不闪回旧画面）
+        let hideBefore: Double = startTime > 0.5 ? startTime - 0.05 : -1.0
 
         while !closed && gen == generation {
             let clusterOff = cursor
@@ -954,9 +989,11 @@ final class MkvPlayerEngine {
                     let ptsNs = ticks * idx.timecodeScale
                     let pts = Double(ptsNs) / 1e9
                     if f.track == vTrack.number {
-                        enqueueVideo(f.data, ptsNs: ptsNs, gen: gen)
+                        enqueueVideo(f.data, ptsNs: ptsNs, gen: gen, hide: hideBefore > 0 && pts < hideBefore)
                     } else if f.track == aTrack.number {
-                        enqueueAudio(f.data, ptsNs: ptsNs, gen: gen)
+                        if hideBefore <= 0 || pts >= hideBefore - 0.5 {
+                            enqueueAudio(f.data, ptsNs: ptsNs, gen: gen)
+                        }
                     }
                     if pts > lastPtsLocal { lastPtsLocal = pts }
                     if gen == generation && pts > lastPTS { lastPTS = pts }
@@ -1003,10 +1040,10 @@ final class MkvPlayerEngine {
 
     // MARK: 样本入队
 
-    private func enqueueVideo(_ data: Data, ptsNs: Int64, gen: Int) {
+    private func enqueueVideo(_ data: Data, ptsNs: Int64, gen: Int, hide: Bool = false) {
         guard let fmt = videoFormat else { return }
-        guard let sb = Self.makeVideoSample(data, ptsNs: ptsNs, format: fmt) else { return }
-        DispatchQueue.main.async {
+        guard let sb = Self.makeVideoSample(data, ptsNs: ptsNs, format: fmt, hide: hide) else { return }
+        ui {
             guard gen == self.generation, !self.closed else { return }
             self.displayLayer.enqueue(sb)
             self.framesEnqueued += 1
@@ -1020,13 +1057,13 @@ final class MkvPlayerEngine {
     private func enqueueAudio(_ data: Data, ptsNs: Int64, gen: Int) {
         guard let fmt = audioFormat else { return }
         guard let sb = Self.makeAudioSample(data, ptsNs: ptsNs, format: fmt) else { return }
-        DispatchQueue.main.async {
+        ui {
             guard gen == self.generation, !self.closed else { return }
             self.audioRenderer.enqueue(sb)
         }
     }
 
-    private static func makeVideoSample(_ data: Data, ptsNs: Int64, format: CMVideoFormatDescription) -> CMSampleBuffer? {
+    private static func makeVideoSample(_ data: Data, ptsNs: Int64, format: CMVideoFormatDescription, hide: Bool = false) -> CMSampleBuffer? {
         if data.isEmpty { return nil }
         var blockBuffer: CMBlockBuffer?
         let alloc = kCFAllocatorDefault
@@ -1065,8 +1102,16 @@ final class MkvPlayerEngine {
             sampleSizeArray: &size,
             sampleBufferOut: &sb
         )
-        guard st3 == noErr else { return nil }
-        return sb
+        guard st3 == noErr, let out = sb else { return nil }
+        if hide, let attachments = CMSampleBufferGetSampleAttachmentsArray(out, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0, let raw = CFArrayGetValueAtIndex(attachments, 0) {
+            // 只解码、不显示：用于跳转后目标时间之前的参考帧
+            let dict = unsafeBitCast(raw, to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict,
+                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DoNotDisplay).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        return out
     }
 
     private static func makeAudioSample(_ data: Data, ptsNs: Int64, format: CMAudioFormatDescription) -> CMSampleBuffer? {

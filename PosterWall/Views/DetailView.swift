@@ -194,6 +194,8 @@ struct DetailView: View {
                     subtitles: inlineSubs,
                     onToggleFullscreen: {
                         persistProgress(force: true)
+                        // 点全屏立刻请求横屏（全屏页出现时已接近横屏，避免转场被系统拒绝）
+                        if prefs.autoLandscape { PlayerOrientation.set(.landscape) }
                         showFullPlayer = true
                     },
                     onClose: {

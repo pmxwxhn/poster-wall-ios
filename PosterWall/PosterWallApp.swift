@@ -3,8 +3,17 @@ import Combine
 import UIKit
 import LocalAuthentication
 
+/// 全局屏幕方向白名单：主界面固定竖屏，进入全屏播放时临时放开横屏（由 PlayerOrientation 控制）
+final class PosterWallAppDelegate: NSObject, UIApplicationDelegate {
+    static var orientationMask: UIInterfaceOrientationMask = .portrait
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        Self.orientationMask
+    }
+}
+
 @main
 struct PosterWallApp: App {
+    @UIApplicationDelegateAdaptor(PosterWallAppDelegate.self) private var appDelegate
     @StateObject private var store = WallStore.shared
     @ObservedObject private var theme = ThemeManager.shared
     @Environment(\.scenePhase) private var scenePhase

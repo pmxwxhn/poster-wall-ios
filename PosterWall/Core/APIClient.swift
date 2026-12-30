@@ -376,14 +376,22 @@ final class APIClient {
     }
 
     /// 根据源格式选择播放地址：MP4/MOV 直走流代理；MKV/AVI/WMV 等走 NAS ffmpeg 实时转封装 HLS
-    func playbackURL(_ code: String, source: PlaySource) -> URL? {
+    func playbackURL(_ code: String, source: PlaySource, ss: Int = 0) -> URL? {
         let ext = source.ext.lowercased()
         if ext == "mp4" || ext == "m4v" || ext == "mov" {
             return streamURL(code, index: source.id)
         }
-        let key = ShotLoader.normCode(code) + "_\(source.id)"
-        if let u = absolute("/api/wall/hls/\(key)/index.m3u8") { return u }
+        if let u = hlsURL(code: code, source: source, ss: ss) { return u }
         return streamURL(code, index: source.id)
+    }
+
+    /// NAS HLS 会话地址：ss>0 时会话从第 ss 秒开始生成（用于任意位置跳转 / 续播），路径带 ss 以便分段请求沿用同一会话
+    func hlsURL(code: String, source: PlaySource, ss: Int = 0) -> URL? {
+        let key = ShotLoader.normCode(code) + "_\(source.id)"
+        if ss >= 2 {
+            return absolute("/api/wall/hls/\(key)/\(ss)/index.m3u8")
+        }
+        return absolute("/api/wall/hls/\(key)/index.m3u8")
     }
 
     /// 字幕 VTT 地址（play.json 中路径相对 /wall-data/）

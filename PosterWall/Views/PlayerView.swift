@@ -290,6 +290,7 @@ final class PlayerModel: ObservableObject {
     @Published var errorText: String = ""
     @Published var rate: Float = 1.0
     @Published var isNative = false
+    @Published var isBuffering = false
 
     /// 当前是否处于设备端解码模式；是则视图挂 MkvPlayerEngine 的 sample buffer 图层
     var nativeLayer: AVSampleBufferDisplayLayer? { isNative ? mkv.displayLayer : nil }
@@ -297,9 +298,18 @@ final class PlayerModel: ObservableObject {
     /// 播放进度回调（t, duration），详情页用于写入「继续播放」记录
     var onProgress: ((Double, Double) -> Void)?
     private var pendingStart: Double = 0
-    private var nativeFallbackURL: URL?
-    private var lastPlayRequest: (code: String, source: PlaySource)?
     private var nativeWatchdog: Timer?
+    /// 当前是否 NAS HLS 分段会话（event playlist 按需生成）
+    private var hlsMode = false
+    /// 当前 HLS 会话起点（内容时间，秒）；0 表示从片头/直连
+    private var hlsBase: Double = 0
+    /// 已知总时长（原生解析或上次得到），重载 HLS 会话时保留
+    private var knownDuration: Double = 0
+    /// 设备端解码的跳转目标与宽限截止时间
+    private var pendingNativeSeekTarget: Double?
+    private var nativeSeekDeadline: Date = .distantPast
+    /// 本机视频层渲染失败过的片源（code_id），后续直接走 HLS，避免每次都白等看门狗
+    private static var nativeBlocklist = Set<String>()
 
     private var loader: StreamResourceLoader?
     private var timeObserver: Any?
@@ -324,22 +334,35 @@ final class PlayerModel: ObservableObject {
     private var usingProxy = false
     private var proxyFallbackTried = false
 
-    /// 按片源选择播放路径：MKV 走设备端解码（VideoToolbox 硬解），其余走 AVPlayer（MP4 直连 / HLS 兜底）
+    private func sourceKey(_ code: String, _ source: PlaySource) -> String { code + "_" + String(source.id) }
+
+    // MARK: - 选路（原生硬解优先，HLS 兜底）
+
+    /// 按片源选择播放路径：MKV 走设备端解码（VideoToolbox 硬解），其余走 AVPlayer
+    /// （MP4 直连 / HLS 兜底）。HLS 会话支持从任意位置开始（ss 会话偏移），所以续播/跳转都无需 AVPlayer 精确 seek。
     func loadPlay(code: String, source: PlaySource, startAt: Double = 0) {
         lastPlayRequest = (code, source)
         let start = max(0, startAt)
+        knownDuration = 0
+        hlsMode = false
+        hlsBase = 0
+        pendingNativeSeekTarget = nil
         let ext = source.ext.lowercased()
-        if ext == "mkv", let raw = APIClient.shared.streamURL(code, index: source.id) {
-            let hls = APIClient.shared.playbackURL(code, source: source)
-            startNative(raw: raw, hlsFallback: hls, startAt: start)
+        let key = sourceKey(code, source)
+        if ext == "mkv", !Self.nativeBlocklist.contains(key), let raw = APIClient.shared.streamURL(code, index: source.id) {
+            startNative(raw: raw, code: code, source: source, startAt: start)
             return
         }
-        guard let u = APIClient.shared.playbackURL(code, source: source) else {
-            errorText = "无法获取播放地址"
+        if ext == "mp4" || ext == "m4v" || ext == "mov" {
+            guard let u = APIClient.shared.streamURL(code, index: source.id) else {
+                errorText = "无法获取播放地址"
+                return
+            }
+            isNative = false
+            load(u, startAt: start)
             return
         }
-        isNative = false
-        load(u, startAt: start)
+        startHLS(code: code, source: source, at: start, keepTotal: 0)
     }
 
     func retry() {
@@ -353,27 +376,40 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    private func startNative(raw: URL, hlsFallback: URL?, startAt: Double) {
+    private func startNative(raw: URL, code: String, source: PlaySource, startAt: Double) {
         errorText = ""
         isReady = false
         isPlaying = false
-        currentTime = 0
+        currentTime = startAt
         duration = 0
         pendingStart = startAt
         cleanup()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         isNative = true
-        nativeFallbackURL = hlsFallback
+        isBuffering = true
         mkv.onReady = { [weak self] d in
             guard let self = self else { return }
             self.isReady = true
+            self.isBuffering = false
             self.duration = d
+            self.knownDuration = d
             self.errorText = ""
             self.currentTime = self.pendingStart
         }
         mkv.onTime = { [weak self] t in
             guard let self = self else { return }
+            // 跳转后、新位置出帧前，忽略旧位置的时间戳，避免进度条被拉回去
+            if let st = self.pendingNativeSeekTarget {
+                if abs(t - st) < 2.5 || t > st {
+                    self.pendingNativeSeekTarget = nil
+                    self.nativeSeekDeadline = .distantPast
+                } else if Date() < self.nativeSeekDeadline {
+                    return
+                } else {
+                    self.pendingNativeSeekTarget = nil
+                }
+            }
             self.currentTime = t
             if let cb = self.onProgress { cb(t, self.duration) }
         }
@@ -387,54 +423,92 @@ final class PlayerModel: ObservableObject {
         }
         mkv.onError = { [weak self] msg in
             guard let self = self else { return }
-            // 设备端解码失败（如不支持的编码/无参数集）时自动回退 NAS HLS 转封装
-            if self.nativeFallbackURL != nil {
-                self.switchToFallback(msg)
-            } else {
-                self.errorText = msg
-            }
+            // 设备端解码失败（如不支持的编码/无参数集）时自动回退 NAS HLS，并记住该片源下次直接走 HLS
+            self.isBuffering = false
+            if self.knownDuration <= 0, self.mkv.duration > 0 { self.knownDuration = self.mkv.duration }
+            Self.nativeBlocklist.insert(self.sourceKey(code, source))
+            self.switchToFallback(msg)
         }
         mkv.prepare(url: raw, startAt: startAt, autoplay: true, rate: rate)
-        // 无画面看门狗：设备端解码开始播放但长时间没有视频帧输出（可能只有音频在走），
-        // 自动回退到 NAS 服务端转封装，避免一直黑屏
+        // 看门狗：①无画面（时间在走但没帧/显示层未渲染）→ 回退 HLS；②跳转后 6 秒位置没到目标 → 回退 HLS 从目标位置继续
         nativeWatchdog?.invalidate()
         nativeWatchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
             guard let self = self else { t.invalidate(); return }
             guard self.isNative else { t.invalidate(); return }
-            guard self.isReady, self.nativeFallbackURL != nil else { return }
+            // 跳转宽限期：给新位置缓冲与重新起播的时间
+            if Date() < self.nativeSeekDeadline { return }
+            if let st = self.pendingNativeSeekTarget {
+                self.pendingNativeSeekTarget = nil
+                if abs(self.currentTime - st) > 4 {
+                    t.invalidate()
+                    Self.nativeBlocklist.insert(self.sourceKey(code, source))
+                    self.switchToFallback("定位超时，已切换服务端转封装")
+                }
+                return
+            }
+            guard self.isReady, self.knownDuration > 0 else { return }
             let noFrames = self.mkv.framesEnqueued == 0 && self.currentTime > 1.5
             let notRendering = self.mkv.framesEnqueued > 0 && !self.mkv.isRendering && self.currentTime > 3.0
             if noFrames || notRendering {
                 t.invalidate()
+                Self.nativeBlocklist.insert(self.sourceKey(code, source))
                 self.switchToFallback("设备端解码未输出画面，已切换服务端转封装")
             }
         }
     }
 
-    /// 从设备端解码回退到 NAS HLS 转封装
+    /// 从设备端解码回退到 NAS HLS 会话，从当前（或指定）位置继续播
     private func switchToFallback(_ msg: String) {
-        guard let fb = nativeFallbackURL else { return }
-        nativeFallbackURL = nil
-        let at = currentTime > 1 ? currentTime : pendingStart
+        nativeWatchdog?.invalidate()
+        nativeWatchdog = nil
+        guard let req = lastPlayRequest else { errorText = msg; return }
+        let at = currentTime > 1.5 ? currentTime : pendingStart
+        let total = max(knownDuration, duration)
         isNative = false
         mkv.stop()
-        load(fb, startAt: at)
+        startHLS(code: req.code, source: req.source, at: at, keepTotal: total)
+    }
+
+    /// 开启一个从 at 秒开始的 NAS HLS 会话（会话内时间 0 = 内容 at 附近）
+    private func startHLS(code: String, source: PlaySource, at contentTime: Double, keepTotal: Double) {
+        let target = max(0, contentTime)
+        let ss = Int(target / 2.0) * 2
+        guard let u = APIClient.shared.hlsURL(code: code, source: source, ss: ss) else {
+            errorText = "无法获取播放地址"
+            isBuffering = false
+            return
+        }
+        hlsMode = true
+        let base = Double(ss)
+        var local = target - base
+        if local < 0.35 { local = 0 }
+        beginLoad(u, proxy: true, base: base, totalHint: max(keepTotal, knownDuration), localStart: local)
     }
 
     func load(_ url: URL, startAt: Double = 0) {
         originalURL = url
         proxyFallbackTried = false
-        pendingStart = max(0, startAt)
-        startLoad(url, proxy: true)
+        hlsMode = false
+        hlsBase = 0
+        beginLoad(url, proxy: true, base: 0, totalHint: 0, localStart: max(0, startAt))
     }
 
     private func startLoad(_ url: URL, proxy: Bool) {
+        hlsMode = false
+        beginLoad(url, proxy: proxy, base: 0, totalHint: max(duration, knownDuration), localStart: pendingStart)
+    }
+
+    private func beginLoad(_ url: URL, proxy: Bool, base: Double, totalHint: Double, localStart: Double) {
         errorText = ""
         isReady = false
-        currentTime = 0
-        duration = 0
+        currentTime = base + max(0, localStart)
+        pendingStart = max(0, localStart)
+        duration = max(0, totalHint)
+        if totalHint > 0 { knownDuration = totalHint }
         cleanup()
+        isBuffering = true
         isNative = false
+        hlsBase = base
         usingProxy = proxy
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -459,11 +533,11 @@ final class PlayerModel: ObservableObject {
                     self.isReady = true
                     self.errorText = ""
                     let d = item.duration.seconds
-                    if d.isFinite && d > 0 { self.duration = d }
-                    if self.pendingStart > 1 {
+                    if d.isFinite && d > 1 { self.duration = max(self.duration, self.hlsBase + d) }
+                    if self.pendingStart > 0.5 {
                         let t = CMTime(seconds: self.pendingStart, preferredTimescale: 600)
-                        self.player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
-                        self.currentTime = self.pendingStart
+                        self.player.seek(to: t)
+                        self.currentTime = self.hlsBase + self.pendingStart
                         self.pendingStart = 0
                     }
                     self.player.playImmediately(atRate: self.rate)
@@ -472,7 +546,10 @@ final class PlayerModel: ObservableObject {
                     // 代理模式失败时自动回退直连地址一次（局域网直连无需 Cookie）
                     if self.usingProxy, !self.proxyFallbackTried, let orig = self.originalURL {
                         self.proxyFallbackTried = true
-                        self.startLoad(orig, proxy: false)
+                        let keep = max(self.duration, self.knownDuration)
+                        let base = self.hlsBase
+                        let local = max(0, self.currentTime - base)
+                        self.beginLoad(orig, proxy: false, base: base, totalHint: keep, localStart: local)
                         return
                     }
                     let err = item.error as NSError?
@@ -488,7 +565,9 @@ final class PlayerModel: ObservableObject {
         }
         timeObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
             DispatchQueue.main.async {
-                self?.isPlaying = (p.timeControlStatus == .playing)
+                guard let self = self else { return }
+                self.isPlaying = (p.timeControlStatus == .playing)
+                self.isBuffering = (p.timeControlStatus == .waitingToPlayAtSpecifiedRate)
             }
         }
         timeObserver = player.addPeriodicTimeObserver(
@@ -496,12 +575,16 @@ final class PlayerModel: ObservableObject {
             queue: .main
         ) { [weak self] t in
             guard let self = self else { return }
-            let sec = t.seconds.isFinite ? t.seconds : 0
+            let sec = self.hlsBase + (t.seconds.isFinite ? t.seconds : 0)
             self.currentTime = sec
-            if self.duration <= 0 {
-                let d = self.player.currentItem?.duration.seconds ?? 0
-                if d.isFinite && d > 0 { self.duration = d }
+            if let it = self.player.currentItem {
+                let d = it.duration.seconds
+                if d.isFinite && d > 1 {
+                    let tot = self.hlsBase + d
+                    if tot > self.duration { self.duration = tot }
+                }
             }
+            if self.duration > 1 { self.knownDuration = max(self.knownDuration, self.duration) }
             if let cb = self.onProgress { cb(sec, self.duration) }
         }
         endObs = NotificationCenter.default.addObserver(
@@ -509,9 +592,10 @@ final class PlayerModel: ObservableObject {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            self?.isPlaying = false
-            self?.player.seek(to: .zero)
-            self?.currentTime = 0
+            guard let self = self else { return }
+            self.isPlaying = false
+            self.player.seek(to: .zero)
+            self.currentTime = self.duration > 1 ? self.duration : self.hlsBase
         }
     }
 
@@ -523,7 +607,9 @@ final class PlayerModel: ObservableObject {
         loader?.shutdown()
         loader = nil
         isNative = false
-        nativeFallbackURL = nil
+        isBuffering = false
+        pendingNativeSeekTarget = nil
+        nativeSeekDeadline = .distantPast
         nativeWatchdog?.invalidate()
         nativeWatchdog = nil
         mkv.stop()
@@ -552,10 +638,31 @@ final class PlayerModel: ObservableObject {
     }
 
     func seek(to seconds: Double) {
-        let target = min(max(0, seconds), max(duration, 0))
+        let target = duration > 1 ? min(max(0, seconds), duration) : max(0, seconds)
         if isNative {
+            // 主线程同步：进度立即归位，忽略旧时间戳，给设备端引擎 6 秒宽限
             currentTime = target
+            pendingNativeSeekTarget = target
+            nativeSeekDeadline = Date().addingTimeInterval(6)
             mkv.seek(to: target)
+            return
+        }
+        if hlsMode, let req = lastPlayRequest {
+            let local = target - hlsBase
+            // 落在当前会话已生成区间内 → AVPlayer 直接跳（快退 / 小幅快进）
+            if local >= -0.3, let item = player.currentItem,
+               let range = item.seekableTimeRanges.last?.timeRangeValue {
+                let lo = range.start.seconds
+                let hi = range.start.seconds + range.duration.seconds
+                if local >= lo - 0.3 && local <= hi - 1.0 {
+                    let lt = CMTime(seconds: max(0, local), preferredTimescale: 600)
+                    player.seek(to: lt, toleranceBefore: .zero, toleranceAfter: .zero)
+                    currentTime = target
+                    return
+                }
+            }
+            // 超出已生成区间（向前跳 / 跳出当前会话起点）→ 新开一个从目标位置开始的 HLS 会话
+            startHLS(code: req.code, source: req.source, at: target, keepTotal: max(duration, knownDuration))
             return
         }
         let t = CMTime(seconds: target, preferredTimescale: 600)
@@ -646,11 +753,41 @@ struct PlayerVideoSurface: View {
 // MARK: - 横竖屏控制
 
 enum PlayerOrientation {
-    static func set(_ mask: UIInterfaceOrientationMask) {
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .first(where: { $0.activationState == .foregroundActive }) else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+    /// 更新 App 支持的方向白名单（AppDelegate 查询）
+    static func allow(_ mask: UIInterfaceOrientationMask) {
+        PosterWallAppDelegate.orientationMask = mask
+    }
+
+    /// 强制旋转：更新白名单 → 通知整个控制器链重新查询 → requestGeometryUpdate；
+    /// 覆盖层弹出动画进行中会被系统拒绝，因此失败自动重试（约 1.25 秒内多次）
+    static func set(_ mask: UIInterfaceOrientationMask, retries: Int = 5) {
+        allow(mask)
+        attempt(mask, remaining: retries)
+    }
+
+    private static func attempt(_ mask: UIInterfaceOrientationMask, remaining: Int) {
+        let work = {
+            let scenes = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
+                if remaining > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { attempt(mask, remaining: remaining - 1) }
+                }
+                return
+            }
+            var vc: UIViewController? = scene.keyWindow?.rootViewController ?? scene.windows.first?.rootViewController
+            while let cur = vc {
+                cur.setNeedsUpdateOfSupportedInterfaceOrientations()
+                vc = cur.presentedViewController
+            }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
+                if remaining > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        attempt(mask, remaining: remaining - 1)
+                    }
+                }
+            }
+        }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
 }
 
@@ -665,6 +802,68 @@ extension PlaySource {
         if !ext.isEmpty { parts.append(ext.uppercased()) }
         if hasSub { parts.append("字幕") }
         return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - 自绘进度条（拖动手感可控、热区大，不依赖系统 Slider）
+
+struct SeekBar: View {
+    let value: Double
+    let duration: Double
+    let onScrubStart: () -> Void
+    let onScrub: (Double) -> Void
+    let onScrubEnd: (Double) -> Void
+
+    @State private var scrubbing = false
+
+    private let trackH: CGFloat = 4
+    private let thumb: CGFloat = 13
+    private let activeThumb: CGFloat = 19
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let dur = max(duration, 0.001)
+            let shown = min(max(value, 0), dur)
+            let frac = CGFloat(shown / dur)
+            let th = scrubbing ? activeThumb : thumb
+            let fillW = max(trackH, w * frac)
+            let thumbX = min(max(w * frac - th / 2, 0), w - th)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.white.opacity(0.24))
+                    .frame(width: w, height: trackH)
+                Capsule()
+                    .fill(Color.pink)
+                    .frame(width: fillW, height: trackH)
+                Circle()
+                    .fill(.white)
+                    .frame(width: th, height: th)
+                    .shadow(color: .black.opacity(scrubbing ? 0.45 : 0.25), radius: scrubbing ? 5 : 2, y: 1)
+                    .offset(x: thumbX)
+            }
+            .frame(width: w, height: 30, alignment: .leading)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        let x = min(max(g.location.x, 0), w)
+                        let t = Double(x / w) * dur
+                        if !scrubbing {
+                            scrubbing = true
+                            onScrubStart()
+                        }
+                        onScrub(t)
+                    }
+                    .onEnded { g in
+                        let x = min(max(g.location.x, 0), w)
+                        let t = Double(x / w) * dur
+                        scrubbing = false
+                        onScrubEnd(t)
+                    }
+            )
+        }
+        .frame(height: 30)
     }
 }
 
@@ -798,23 +997,20 @@ struct InlinePlayerView: View {
             }
             Spacer()
             VStack(spacing: 2) {
-                Slider(
-                    value: Binding(
-                        get: { dragging ? dragValue : model.currentTime },
-                        set: { dragValue = $0 }
-                    ),
-                    in: 0...max(model.duration, 1),
-                    onEditingChanged: { editing in
-                        if editing {
-                            dragging = true
-                            dragValue = model.currentTime
-                        } else {
-                            dragging = false
-                            model.seek(to: dragValue)
-                        }
+                SeekBar(
+                    value: dragging ? dragValue : model.currentTime,
+                    duration: max(model.duration, 1),
+                    onScrubStart: {
+                        dragging = true
+                        dragValue = model.currentTime
+                    },
+                    onScrub: { t in dragValue = t },
+                    onScrubEnd: { t in
+                        dragValue = t
+                        dragging = false
+                        model.seek(to: t)
                     }
                 )
-                .tint(.pink)
                 HStack {
                     Text(fmtTime(dragging ? dragValue : model.currentTime))
                         .font(.caption2.monospacedDigit()).foregroundStyle(.white)
@@ -895,13 +1091,19 @@ struct PlayerScreen: View {
             })
             .ignoresSafeArea()
 
+            // 缓冲中（起播后卡顿等待数据时）显示小转圈
+            if model.isBuffering && model.isReady && model.errorText.isEmpty {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                    .padding(14)
+                    .background(.black.opacity(0.35), in: Circle())
+                    .allowsHitTesting(false)
+            }
+
             PlayerGestureOverlay(
                 onSingleTap: { toggleControls() },
-                onDoubleTap: {
-                    model.togglePlay()
-                    flashHUD(model.isPlaying ? "播放" : "暂停", icon: model.isPlaying ? "play.fill" : "pause.fill", autoHide: true)
-                    scheduleHide()
-                },
+                onDoubleTap: { nx in handleDoubleTap(nx) },
                 onLongPressBegan: { isRight in startLongSeek(forward: isRight) },
                 onLongPressEnded: { stopLongSeek() },
                 onPanBegan: { x in panStartX = x; stopLongSeek() },
@@ -953,7 +1155,8 @@ struct PlayerScreen: View {
             longSeekTask?.cancel()
             UIApplication.shared.isIdleTimerDisabled = false
             teardownRemoteCommands()
-            if WallPrefs.shared.autoLandscape { PlayerOrientation.set(.portrait) }
+            // 退出全屏一律恢复竖屏（主界面只支持竖屏）
+            PlayerOrientation.set(.portrait)
         }
         .onChange(of: model.currentTime) { _, t in
             if abs(t - lastNowPlayingUpdate) >= 1.0 {
@@ -1186,21 +1389,10 @@ struct PlayerScreen: View {
         return sources.isEmpty ? "播放中" : "源 \(currentSource + 1)"
     }
 
+    @ViewBuilder
     private var centerButton: some View {
-        HStack(spacing: 34) {
-            Button {
-                model.skip(-10)
-                flashHUD("-10s", icon: "gobackward.10", autoHide: true)
-            } label: {
-                Image(systemName: "gobackward.10")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(.plain)
-
-            if model.isReady {
+        if model.isReady {
+            if !model.isPlaying {
                 Button {
                     model.togglePlay()
                     scheduleHide()
@@ -1208,88 +1400,109 @@ struct PlayerScreen: View {
                     ZStack {
                         Circle()
                             .fill(.ultraThinMaterial)
-                            .frame(width: 72, height: 72)
-                        Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 28, weight: .bold))
+                            .frame(width: 76, height: 76)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.8))
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 30, weight: .bold))
                             .foregroundStyle(.white)
+                            .offset(x: 2)
                     }
                 }
                 .buttonStyle(.plain)
-            } else {
-                VStack(spacing: 10) {
-                    ZStack {
-                        Circle().fill(.ultraThinMaterial).frame(width: 76, height: 76)
-                        ProgressView()
-                            .controlSize(.large)
-                            .tint(.white)
-                    }
-                    Text("正在加载片源…")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                    Text("首次播放需连接 NAS，请稍候")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.55))
+            }
+        } else {
+            VStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(.ultraThinMaterial).frame(width: 76, height: 76)
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
                 }
-                .padding(.horizontal, 22).padding(.vertical, 14)
-                .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 18))
+                Text("正在加载片源…")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                Text("首次播放需连接 NAS，请稍候")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.55))
             }
-
-            Button {
-                model.skip(10)
-                flashHUD("+10s", icon: "goforward.10", autoHide: true)
-            } label: {
-                Image(systemName: "goforward.10")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 22).padding(.vertical, 14)
+            .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 18))
         }
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
+            // 进度条行：当前时间 / 进度条 / 总时长（点击切换剩余时间）
             HStack(spacing: 10) {
                 Text(fmtTime(dragging ? dragValue : (dragMode == .seek ? seekPreview : model.currentTime)))
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white)
-                    .frame(width: 52, alignment: .leading)
-                Slider(
-                    value: Binding(
-                        get: { dragging ? dragValue : model.currentTime },
-                        set: { dragValue = $0 }
-                    ),
-                    in: 0...max(model.duration, 1),
-                    onEditingChanged: { editing in
-                        if editing {
-                            dragging = true
-                            dragValue = model.currentTime
-                            hideTask?.cancel()
-                        } else {
-                            dragging = false
-                            model.seek(to: dragValue)
-                            scheduleHide()
-                        }
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(width: 50, alignment: .leading)
+                SeekBar(
+                    value: dragging ? dragValue : (dragMode == .seek ? seekPreview : model.currentTime),
+                    duration: max(model.duration, 1),
+                    onScrubStart: {
+                        dragging = true
+                        dragValue = model.currentTime
+                        hideTask?.cancel()
+                    },
+                    onScrub: { t in dragValue = t },
+                    onScrubEnd: { t in
+                        dragValue = t
+                        dragging = false
+                        model.seek(to: t)
+                        scheduleHide()
                     }
                 )
-                .tint(.pink)
                 Button {
                     showRemaining.toggle()
                 } label: {
                     Text(durationLabel)
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white)
-                        .frame(width: 56, alignment: .trailing)
+                        .foregroundStyle(.white.opacity(0.92))
+                        .frame(width: 54, alignment: .trailing)
                 }
                 .buttonStyle(.plain)
             }
-            // 参考主流影视 App：倍速入口放在右下角，字幕/片源切换留在顶部
-            HStack(spacing: 10) {
-                Text("双击暂停 · 长按左/右快退快进 · 左/右竖滑亮度音量 · 横滑进度")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.45))
-                Spacer()
+            // 操作行：播放 / 快退 / 快进 …… 倍速（最右）
+            HStack(spacing: 16) {
+                Button {
+                    model.togglePlay()
+                    scheduleHide()
+                } label: {
+                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 36)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    model.skip(-10)
+                    flashHUD("-10s", icon: "gobackward.10", autoHide: true)
+                    scheduleHide()
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 36)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    model.skip(10)
+                    flashHUD("+10s", icon: "goforward.10", autoHide: true)
+                    scheduleHide()
+                } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 36)
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 8)
+
                 Menu {
                     ForEach(rates, id: \.self) { r in
                         Button(rateLabel(r) + (r == model.rate ? " ✓" : "")) {
@@ -1306,14 +1519,18 @@ struct PlayerScreen: View {
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.vertical, 7)
+                    .background(.white.opacity(0.12), in: Capsule())
                     .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.8))
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.14), lineWidth: 0.8))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
     }
 
     private var errorView: some View {
@@ -1343,6 +1560,21 @@ struct PlayerScreen: View {
 
     private func switchSource(_ idx: Int) {
         onSwitch(idx)
+        scheduleHide()
+    }
+
+    /// 双击左/右区域快退/快进 10 秒，中间播放暂停
+    private func handleDoubleTap(_ nx: CGFloat) {
+        if nx < 0.35 {
+            model.skip(-10)
+            flashHUD("-10s", icon: "gobackward.10", autoHide: true)
+        } else if nx > 0.65 {
+            model.skip(10)
+            flashHUD("+10s", icon: "goforward.10", autoHide: true)
+        } else {
+            model.togglePlay()
+            flashHUD(model.isPlaying ? "播放" : "暂停", icon: model.isPlaying ? "play.fill" : "pause.fill", autoHide: true)
+        }
         scheduleHide()
     }
 
@@ -1444,7 +1676,7 @@ func fmtTime(_ s: Double) -> String {
 
 struct PlayerGestureOverlay: UIViewRepresentable {
     let onSingleTap: () -> Void
-    let onDoubleTap: () -> Void
+    let onDoubleTap: (CGFloat) -> Void
     let onLongPressBegan: (Bool) -> Void
     let onLongPressEnded: () -> Void
     let onPanBegan: (CGFloat) -> Void
@@ -1474,7 +1706,7 @@ struct PlayerGestureOverlay: UIViewRepresentable {
 
 final class PlayerGestureUIView: UIView, UIGestureRecognizerDelegate {
     var onSingleTap: (() -> Void)?
-    var onDoubleTap: (() -> Void)?
+    var onDoubleTap: ((CGFloat) -> Void)?
     var onLongPressBegan: ((Bool) -> Void)?
     var onLongPressEnded: (() -> Void)?
     var onPanBegan: ((CGFloat) -> Void)?
@@ -1545,7 +1777,8 @@ final class PlayerGestureUIView: UIView, UIGestureRecognizerDelegate {
             lastTapTime = 0
             singleTimer?.invalidate()
             singleTimer = nil
-            onDoubleTap?()
+            let nx = bounds.width > 0 ? t.location(in: self).x / bounds.width : 0.5
+            onDoubleTap?(nx)
             return
         }
         lastTapTime = now

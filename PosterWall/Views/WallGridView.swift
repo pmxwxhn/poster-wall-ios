@@ -28,9 +28,15 @@ struct WallGridView: View {
                 .navigationTitle("海报墙")
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $filters.query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "番号 / 演员 / 片商 / 标题")
-                // 右上角玻璃按钮放进系统导航栏，始终在最顶部，不遮挡下方轮播
+                // 右上角按钮放在系统导航栏右侧（位置不变）；隐藏 iOS 26 给工具栏项自动加的共享玻璃底，
+                // 保留自绘毛玻璃胶囊（与上一版样式一致）
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) { topRightBar }
+                    if #available(iOS 26.0, *) {
+                        ToolbarItem(placement: .topBarTrailing) { topRightBar }
+                            .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarItem(placement: .topBarTrailing) { topRightBar }
+                    }
                 }
                 .navigationDestination(for: Work.self) { w in
                     DetailView(work: w)
@@ -541,7 +547,7 @@ struct WallGridView: View {
         .padding(5)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.8))
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
     }
 
     private func barButton(_ icon: String, tint: Color, action: @escaping () -> Void) -> some View {
