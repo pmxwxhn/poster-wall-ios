@@ -157,37 +157,39 @@ struct DetailView: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: 10) {
-            if playable {
-                Button { showPlayer = true } label: {
-                    Label("播放", systemImage: "play.circle.fill").frame(maxWidth: .infinity)
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                if playable {
+                    Button { showPlayer = true } label: {
+                        Label("播放", systemImage: "play.circle.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).tint(.pink)
                 }
-                .buttonStyle(.borderedProminent).tint(.pink)
+                Button { showShots = true } label: {
+                    Label("截图", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered).disabled(shotURLs.isEmpty)
+                Button { showPlaylist = true } label: {
+                    Label("片单", systemImage: "list.bullet").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Button { UIPasteboard.general.string = work.k; copied = true } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.bordered)
             }
-            Button { showShots = true } label: {
-                Label("截图", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered).disabled(shotURLs.isEmpty)
-            Button { showPlaylist = true } label: {
-                Label("片单", systemImage: "list.bullet").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            Button { UIPasteboard.general.string = work.k; copied = true } label: {
-                Image(systemName: "doc.on.doc")
-            }
-            .buttonStyle(.bordered)
-        }
-        Button("观看预告片") {
-            Task {
-                if let r = try? await APIClient.shared.trailer(work.k), let s = r.src,
-                   let u = APIClient.shared.absolute(s) {
-                    trailerURL = u
-                    showTrailer = true
+            Button("观看预告片") {
+                Task {
+                    if let r = try? await APIClient.shared.trailer(work.k), let s = r.src,
+                       let u = APIClient.shared.absolute(s) {
+                        trailerURL = u
+                        showTrailer = true
+                    }
                 }
             }
+            .font(.caption)
+            .disabled(detail == nil)
         }
-        .font(.caption)
-        .disabled(detail == nil)
     }
 
     private func section<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {

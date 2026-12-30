@@ -64,7 +64,6 @@ final class APIClient {
 
     private init() {
         cfg.httpCookieStorage = .shared
-        cfg.httpShouldHandleCookies = true
         cfg.urlCache = URLCache(memoryCapacity: 80 * 1024 * 1024,
                                 diskCapacity: 500 * 1024 * 1024,
                                 diskPath: "pw_urlcache")
