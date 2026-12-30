@@ -401,7 +401,10 @@ final class PlayerModel: ObservableObject {
         nativeWatchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
             guard let self = self else { t.invalidate(); return }
             guard self.isNative else { t.invalidate(); return }
-            if self.isReady, self.currentTime > 1.5, self.mkv.framesEnqueued == 0, self.nativeFallbackURL != nil {
+            guard self.isReady, self.nativeFallbackURL != nil else { return }
+            let noFrames = self.mkv.framesEnqueued == 0 && self.currentTime > 1.5
+            let notRendering = self.mkv.framesEnqueued > 0 && !self.mkv.isRendering && self.currentTime > 3.0
+            if noFrames || notRendering {
                 t.invalidate()
                 self.switchToFallback("设备端解码未输出画面，已切换服务端转封装")
             }

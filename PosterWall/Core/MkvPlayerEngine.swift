@@ -561,6 +561,8 @@ final class MkvPlayerEngine {
     private var endedNotified = false
     /// 已入队的视频帧数（用于无画面看门狗：时间在走但没有帧输出时回退服务端）
     private(set) var framesEnqueued = 0
+    /// 显示层是否真的在渲染（.rendering）
+    var isRendering: Bool { displayLayer.status == .rendering }
 
     private var timer: DispatchSourceTimer?
 
