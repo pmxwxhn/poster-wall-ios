@@ -20,7 +20,7 @@ enum SortMode: String, CaseIterable, Identifiable {
     }
 }
 
-struct WallFilters {
+struct WallFilters: Equatable {
     var query: String = ""
     var actor: Int? = nil
     var year: String = ""
