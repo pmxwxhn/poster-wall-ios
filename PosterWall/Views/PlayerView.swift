@@ -299,6 +299,7 @@ final class PlayerModel: ObservableObject {
     private var pendingStart: Double = 0
     private var nativeFallbackURL: URL?
     private var lastPlayRequest: (code: String, source: PlaySource)?
+    private var nativeWatchdog: Timer?
 
     private var loader: StreamResourceLoader?
     private var timeObserver: Any?
@@ -387,17 +388,34 @@ final class PlayerModel: ObservableObject {
         mkv.onError = { [weak self] msg in
             guard let self = self else { return }
             // 设备端解码失败（如不支持的编码/无参数集）时自动回退 NAS HLS 转封装
-            if let fb = self.nativeFallbackURL {
-                self.nativeFallbackURL = nil
-                let at = self.currentTime > 1 ? self.currentTime : self.pendingStart
-                self.isNative = false
-                self.mkv.stop()
-                self.load(fb, startAt: at)
+            if self.nativeFallbackURL != nil {
+                self.switchToFallback(msg)
             } else {
                 self.errorText = msg
             }
         }
         mkv.prepare(url: raw, startAt: startAt, autoplay: true, rate: rate)
+        // 无画面看门狗：设备端解码开始播放但长时间没有视频帧输出（可能只有音频在走），
+        // 自动回退到 NAS 服务端转封装，避免一直黑屏
+        nativeWatchdog?.invalidate()
+        nativeWatchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
+            guard let self = self else { t.invalidate(); return }
+            guard self.isNative else { t.invalidate(); return }
+            if self.isReady, self.currentTime > 1.5, self.mkv.framesEnqueued == 0, self.nativeFallbackURL != nil {
+                t.invalidate()
+                self.switchToFallback("设备端解码未输出画面，已切换服务端转封装")
+            }
+        }
+    }
+
+    /// 从设备端解码回退到 NAS HLS 转封装
+    private func switchToFallback(_ msg: String) {
+        guard let fb = nativeFallbackURL else { return }
+        nativeFallbackURL = nil
+        let at = currentTime > 1 ? currentTime : pendingStart
+        isNative = false
+        mkv.stop()
+        load(fb, startAt: at)
     }
 
     func load(_ url: URL, startAt: Double = 0) {
@@ -503,6 +521,8 @@ final class PlayerModel: ObservableObject {
         loader = nil
         isNative = false
         nativeFallbackURL = nil
+        nativeWatchdog?.invalidate()
+        nativeWatchdog = nil
         mkv.stop()
     }
 
@@ -764,13 +784,14 @@ struct InlinePlayerView: View {
                 .buttonStyle(.plain)
             } else {
                 VStack(spacing: 8) {
-                    ProgressView().tint(.white)
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial).frame(width: 58, height: 58)
+                        ProgressView().tint(.white)
+                    }
                     Text("正在加载片源…")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.white.opacity(0.85))
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
             Spacer()
             VStack(spacing: 2) {
@@ -1069,7 +1090,7 @@ struct PlayerScreen: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(currentSourceLabel)
+                Text(currentSourceLabel + (model.isNative ? " · 本机解码" : ""))
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
@@ -1134,20 +1155,6 @@ struct PlayerScreen: View {
                     .background(.ultraThinMaterial, in: Capsule())
                 }
             }
-            Menu {
-                ForEach(rates, id: \.self) { r in
-                    Button(rateLabel(r) + (r == model.rate ? " ✓" : "")) {
-                        model.setRate(r)
-                    }
-                }
-            } label: {
-                Text(rateLabel(model.rate))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
@@ -1206,14 +1213,22 @@ struct PlayerScreen: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                HStack(spacing: 8) {
-                    ProgressView().tint(.white)
-                    Text("正在连接片源…")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
+                VStack(spacing: 10) {
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial).frame(width: 76, height: 76)
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(.white)
+                    }
+                    Text("正在加载片源…")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text("首次播放需连接 NAS，请稍候")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.55))
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.horizontal, 22).padding(.vertical, 14)
+                .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 18))
             }
 
             Button {
@@ -1231,7 +1246,7 @@ struct PlayerScreen: View {
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 6) {
             HStack(spacing: 10) {
                 Text(fmtTime(dragging ? dragValue : (dragMode == .seek ? seekPreview : model.currentTime)))
                     .font(.caption2.monospacedDigit())
@@ -1266,9 +1281,33 @@ struct PlayerScreen: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text("双击播放/暂停 · 长按左/右半屏快退/快进 · 左/右竖滑亮度/音量 · 横滑进度")
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.45))
+            // 参考主流影视 App：倍速入口放在右下角，字幕/片源切换留在顶部
+            HStack(spacing: 10) {
+                Text("双击暂停 · 长按左/右快退快进 · 左/右竖滑亮度音量 · 横滑进度")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.45))
+                Spacer()
+                Menu {
+                    ForEach(rates, id: \.self) { r in
+                        Button(rateLabel(r) + (r == model.rate ? " ✓" : "")) {
+                            model.setRate(r)
+                            flashHUD(rateLabel(r), icon: "speedometer", autoHide: true)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "speedometer")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(rateLabel(model.rate))
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.8))
+                }
+            }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 14)
@@ -1439,44 +1478,85 @@ final class PlayerGestureUIView: UIView, UIGestureRecognizerDelegate {
     var onPanChanged: ((CGSize, CGSize) -> Void)?
     var onPanEnded: ((CGSize, CGSize) -> Void)?
 
+    private var touchStart: CGPoint = .zero
+    private var touchStartTime: TimeInterval = 0
+    private var touchMoved = false
+    private var lastTapTime: TimeInterval = 0
+    private var singleTimer: Timer?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
-        isMultipleTouchEnabled = false
-        setUp()
+        commonInit()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        backgroundColor = .clear
-        setUp()
+        commonInit()
     }
 
-    private func setUp() {
-        let double = UITapGestureRecognizer(target: self, action: #selector(handleDouble(_:)))
-        double.numberOfTapsRequired = 2
-        let single = UITapGestureRecognizer(target: self, action: #selector(handleSingle(_:)))
-        single.numberOfTapsRequired = 1
-        single.require(toFail: double)
+    deinit {
+        singleTimer?.invalidate()
+    }
 
+    private func commonInit() {
+        backgroundColor = .clear
+        isMultipleTouchEnabled = false
+        // 只保留长按与拖动识别器；单击/双击用 touches 事件自行判定，避免系统双击判定拖慢点击响应
         let long = UILongPressGestureRecognizer(target: self, action: #selector(handleLong(_:)))
         long.minimumPressDuration = 0.32
         long.allowableMovement = 30
         long.delegate = self
+        long.cancelsTouchesInView = false
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
+        pan.cancelsTouchesInView = false
 
-        addGestureRecognizer(double)
-        addGestureRecognizer(single)
         addGestureRecognizer(long)
         addGestureRecognizer(pan)
     }
 
-    @objc private func handleSingle(_ g: UITapGestureRecognizer) { onSingleTap?() }
-    @objc private func handleDouble(_ g: UITapGestureRecognizer) { onDoubleTap?() }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        guard let t = touches.first else { return }
+        touchStart = t.location(in: self)
+        touchStartTime = t.timestamp
+        touchMoved = false
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        guard let t = touches.first else { return }
+        let p = t.location(in: self)
+        if hypot(p.x - touchStart.x, p.y - touchStart.y) > 14 { touchMoved = true }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        guard !touchMoved, let t = touches.first else { return }
+        let now = t.timestamp
+        guard now - touchStartTime < 0.4 else { return }
+        if now - lastTapTime < 0.26 {
+            lastTapTime = 0
+            singleTimer?.invalidate()
+            singleTimer = nil
+            onDoubleTap?()
+            return
+        }
+        lastTapTime = now
+        singleTimer?.invalidate()
+        singleTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
+            self?.singleTimer = nil
+            self?.onSingleTap?()
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        touchMoved = true
+    }
 
     @objc private func handleLong(_ g: UILongPressGestureRecognizer) {
         switch g.state {

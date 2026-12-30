@@ -559,6 +559,8 @@ final class MkvPlayerEngine {
     private var lastPTS: Double = 0
     private var observedTime: Double = 0
     private var endedNotified = false
+    /// 已入队的视频帧数（用于无画面看门狗：时间在走但没有帧输出时回退服务端）
+    private(set) var framesEnqueued = 0
 
     private var timer: DispatchSourceTimer?
 
@@ -1005,6 +1007,7 @@ final class MkvPlayerEngine {
         DispatchQueue.main.async {
             guard gen == self.generation, !self.closed else { return }
             self.displayLayer.enqueue(sb)
+            self.framesEnqueued += 1
             if self.displayLayer.status == .failed {
                 let msg = self.displayLayer.error?.localizedDescription ?? "视频解码失败"
                 self.onError?(msg)

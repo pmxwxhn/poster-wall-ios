@@ -28,11 +28,9 @@ struct WallGridView: View {
                 .navigationTitle("海报墙")
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $filters.query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "番号 / 演员 / 片商 / 标题")
-                .overlay(alignment: .topTrailing) {
-                    topRightBar
-                        .opacity(chrome.hideTopBar ? 0 : 1)
-                        .offset(y: chrome.hideTopBar ? -60 : 0)
-                        .animation(.easeInOut(duration: 0.22), value: chrome.hideTopBar)
+                // 右上角玻璃按钮放进系统导航栏，始终在最顶部，不遮挡下方轮播
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { topRightBar }
                 }
                 .navigationDestination(for: Work.self) { w in
                     DetailView(work: w)
@@ -543,9 +541,7 @@ struct WallGridView: View {
         .padding(5)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.8))
-        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-        .padding(.top, 8)
-        .padding(.trailing, 12)
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
     }
 
     private func barButton(_ icon: String, tint: Color, action: @escaping () -> Void) -> some View {

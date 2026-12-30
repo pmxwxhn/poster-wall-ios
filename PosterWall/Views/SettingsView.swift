@@ -292,7 +292,7 @@ struct SettingsView: View {
             }
             VStack(alignment: .leading, spacing: 5) {
                 Text("更新日志").font(.caption.weight(.semibold))
-                Text("V0.0.9 设备端 MKV 解码（VideoToolbox）不占 NAS / 继续观看 / 主页右上角玻璃按钮 / 详情点击筛选与2×2截图推荐 / 字幕加载与选择")
+                Text("V0.0.9 播放器控制层重设计（倍速右下角、加载态、点击秒响应）/ 设备端 MKV 解码 + 无画面自动回退 / 主页按钮入导航栏 / 继续观看与详情筛选")
                     .font(.caption2).foregroundStyle(.secondary)
                 Text("V0.0.8 自定义播放器 / 截图双 Tab 与单图灯箱 / Face ID / 演员入口修复 / 卡片磨砂")
                     .font(.caption2).foregroundStyle(.secondary)
