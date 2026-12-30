@@ -369,6 +369,13 @@ struct WallGridView: View {
         }
     }
 
+    private func continueTimeText(_ rec: PlaybackRecord) -> String {
+        if rec.duration > 1 {
+            return fmtTime(rec.progress) + " / " + fmtTime(rec.duration)
+        }
+        return fmtTime(rec.progress)
+    }
+
     private func continueCard(_ rec: PlaybackRecord, _ w: Work, width: CGFloat) -> some View {
         let urls = APIClient.shared.coverCandidates(w, covers: store.covers, tier: prefs.tier, side: .landscape)
         let imgH = width * 9 / 16
