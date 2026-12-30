@@ -16,10 +16,12 @@ struct SettingsView: View {
     @State private var faceID = UserDefaults.standard.bool(forKey: "pw.faceid")
     @State private var statusText = ""
     @State private var testing = false
+    @ObservedObject private var theme = ThemeManager.shared
 
     var body: some View {
         NavigationStack {
             Form {
+                appearanceSection
                 Section("连接入口") {
                     Picker("模式", selection: $mode) {
                         ForEach(EndpointMode.allCases) { Text($0.label).tag($0) }
@@ -119,6 +121,8 @@ struct SettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("更新日志").font(.caption.weight(.semibold))
+                        Text("V0.0.5 外观模式（系统/浅色/深色/定时/亮度）/ 自绘玻璃底栏 / 修复播放鉴权")
+                            .font(.caption2).foregroundStyle(.secondary)
                         Text("V0.0.4 底部玻璃标签栏 / 演员页 / 收藏页 / 默认按评分人数")
                             .font(.caption2).foregroundStyle(.secondary)
                         Text("V0.0.3 自动网络引导 / 新图标与名称「影视中心」/ 修复 404")
@@ -139,6 +143,53 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var appearanceSection: some View {
+        Section("外观") {
+            Picker("外观模式", selection: $theme.mode) {
+                ForEach(ThemeMode.allCases) { m in
+                    Text(m.label).tag(m)
+                }
+            }
+            if theme.mode == .time {
+                DatePicker("深色开始时间", selection: timeBinding(isStart: true), displayedComponents: .hourAndMinute)
+                DatePicker("深色结束时间", selection: timeBinding(isStart: false), displayedComponents: .hourAndMinute)
+            }
+            if theme.mode == .brightness {
+                HStack(spacing: 10) {
+                    Image(systemName: "moon.fill").foregroundStyle(.secondary)
+                    Slider(value: $theme.brightnessThreshold, in: 0.05...0.8, step: 0.05)
+                    Image(systemName: "sun.max.fill").foregroundStyle(.secondary)
+                }
+                Text("屏幕亮度低于 \(Int(theme.brightnessThreshold * 100))% 时自动进入深色模式")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Toggle("深色模式使用深灰配色", isOn: $theme.deepGray)
+        }
+    }
+
+    private func timeBinding(isStart: Bool) -> Binding<Date> {
+        Binding<Date>(
+            get: {
+                var comps = DateComponents()
+                comps.hour = isStart ? theme.startHour : theme.endHour
+                comps.minute = isStart ? theme.startMinute : theme.endMinute
+                return Calendar.current.date(from: comps) ?? Date()
+            },
+            set: { d in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+                if isStart {
+                    theme.startHour = c.hour ?? 20
+                    theme.startMinute = c.minute ?? 0
+                } else {
+                    theme.endHour = c.hour ?? 6
+                    theme.endMinute = c.minute ?? 0
+                }
+                theme.refresh()
+            }
+        )
     }
 
     private var appVersion: String {

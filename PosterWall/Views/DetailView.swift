@@ -12,6 +12,7 @@ struct DetailView: View {
     @State private var showTrailer = false
     @State private var trailerURL: URL?
     @State private var playable = false
+    @State private var playableIndex = 0
     @State private var copied = false
 
     private var detail: WorkDetail? { store.detail[work.k] }
@@ -99,7 +100,7 @@ struct DetailView: View {
         .sheet(isPresented: $showShots) { ShotViewer(urls: shotURLs, title: work.k) }
         .sheet(isPresented: $showPlaylist) { PlaylistSheet(targetCode: work.k) }
         .sheet(isPresented: $showPlayer) {
-            NavigationStack { StreamPlayerSheet(code: work.k, title: work.title) }
+            NavigationStack { StreamPlayerSheet(code: work.k, title: work.title, initialIndex: playableIndex) }
         }
         .sheet(isPresented: $showTrailer) {
             if let u = trailerURL {
@@ -218,12 +219,20 @@ struct DetailView: View {
     }
 
     private func checkPlayable() async {
-        guard let u = APIClient.shared.streamURL(work.k, index: 0) else { return }
-        var req = URLRequest(url: u)
-        req.httpMethod = "HEAD"
-        req.timeoutInterval = 5
-        if let (_, resp) = try? await URLSession.shared.data(for: req) {
-            playable = (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? 0)
+        playable = false
+        for i in 0..<3 {
+            guard let u = APIClient.shared.streamURL(work.k, index: i) else { continue }
+            var req = URLRequest(url: u)
+            req.httpMethod = "HEAD"
+            req.timeoutInterval = 6
+            if let (_, resp) = try? await URLSession.shared.data(for: req) {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if (200..<300).contains(code) {
+                    playable = true
+                    playableIndex = i
+                    return
+                }
+            }
         }
     }
 }

@@ -8,22 +8,39 @@ struct PlayerView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
         vc.title = title
-        let player = AVPlayer(url: url)
+        let asset = makeAsset(url)
+        let item = AVPlayerItem(asset: asset)
+        let player = AVPlayer(playerItem: item)
         vc.player = player
         player.play()
         return vc
     }
 
     func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+
+    /// 公网播放需要携带口令网关的会话 Cookie；AVPlayer 默认不带 Cookie，需通过请求头注入
+    private func makeAsset(_ url: URL) -> AVURLAsset {
+        var headers: [String: String] = [:]
+        if let cookies = HTTPCookieStorage.shared.cookies(for: url) {
+            let cookie = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+            if !cookie.isEmpty { headers["Cookie"] = cookie }
+        }
+        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+    }
 }
 
 struct StreamPlayerSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject var store: WallStore
     let code: String
     let title: String
-    @State private var sourceIndex = 0
+    @State private var sourceIndex: Int
     @State private var maxSources = 1
+
+    init(code: String, title: String, initialIndex: Int = 0) {
+        self.code = code
+        self.title = title
+        _sourceIndex = State(initialValue: initialIndex)
+    }
 
     var body: some View {
         let url = APIClient.shared.streamURL(code, index: sourceIndex)

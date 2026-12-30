@@ -5,6 +5,7 @@ import LocalAuthentication
 @main
 struct PosterWallApp: App {
     @StateObject private var store = WallStore.shared
+    @ObservedObject private var theme = ThemeManager.shared
     @State private var phase: SetupPhase = .probing
     @State private var candidates: [ProbeCandidate] = []
     @State private var connectedAddress = ""
@@ -32,7 +33,7 @@ struct PosterWallApp: App {
                     )
                 }
             }
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(theme.preferred)
             .sheet(isPresented: $showSettings) {
                 SettingsView(isSheet: true)
                     .environmentObject(store)
