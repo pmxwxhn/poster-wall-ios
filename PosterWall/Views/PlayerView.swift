@@ -820,6 +820,14 @@ struct PlayerScreen: View {
         sources.firstIndex(where: { $0.id == currentSource }) ?? 0
     }
 
+    private var durationLabel: String {
+        if showRemaining {
+            let cur = dragging ? dragValue : model.currentTime
+            return "-" + fmtTime(max(0, model.duration - cur))
+        }
+        return fmtTime(model.duration)
+    }
+
     private var currentSourceLabel: String {
         if let s = sources.first(where: { $0.id == currentSource }) {
             return "源 \(sourcePosition + 1) · \(s.displayName) · \(s.shortTags)"
@@ -903,7 +911,7 @@ struct PlayerScreen: View {
                 Button {
                     showRemaining.toggle()
                 } label: {
-                    Text(showRemaining ? "-\(fmtTime(max(0, model.duration - (dragging ? dragValue : model.currentTime))))" : fmtTime(model.duration))
+                    Text(durationLabel)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.white)
                         .frame(width: 56, alignment: .trailing)

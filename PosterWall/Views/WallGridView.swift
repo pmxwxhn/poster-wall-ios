@@ -369,6 +369,13 @@ struct WallGridView: View {
         }
     }
 
+    private func continueTimeText(_ rec: PlaybackRecord) -> String {
+        if rec.duration > 1 {
+            return fmtTime(rec.progress) + " / " + fmtTime(rec.duration)
+        }
+        return fmtTime(rec.progress)
+    }
+
     private func continueCard(_ rec: PlaybackRecord, _ w: Work) -> some View {
         let urls = APIClient.shared.coverCandidates(w, covers: store.covers, tier: prefs.tier, side: .landscape)
         return NavigationLink(value: w) {
@@ -384,7 +391,7 @@ struct WallGridView: View {
                             .font(.title3)
                             .foregroundStyle(.white)
                         Spacer()
-                        Text(rec.duration > 1 ? "\(fmtTime(rec.progress)) / \(fmtTime(rec.duration))" : fmtTime(rec.progress))
+                        Text(continueTimeText(rec))
                             .font(.system(size: 9, weight: .medium).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.88))
                     }
