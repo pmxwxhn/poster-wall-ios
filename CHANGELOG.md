@@ -5,6 +5,20 @@
 
 ---
 
+## V0.0.7 — 2026-12-30
+
+### 新增
+- **iOS 26+ 原生 Liquid Glass 底栏**：使用系统 `TabView` + `Tab`，并在 iOS 26 上启用 `.tabBarMinimizeBehavior(.onScrollDown)` 原生下滑收起；iOS 18–25 回退到自绘玻璃底栏
+- CI 切换到 `macos-26-intel`（macOS 26 / Xcode 26+，自带 iOS 26 SDK），并自动选择最新 Xcode
+
+### 修复
+- **版本号一直显示 1.0.0**：`Info.plist` 的 `CFBundleShortVersionString` / `CFBundleVersion` 改为 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`，跟随工程构建配置
+
+### 变更
+- 版本号 V0.0.7（build 7）
+
+---
+
 ## V0.0.6 — 2026-12-30
 
 ### 新增

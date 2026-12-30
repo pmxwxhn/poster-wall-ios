@@ -97,7 +97,9 @@ struct SettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("更新日志").font(.caption.weight(.semibold))
-                        Text("V0.0.6 玻璃底栏/下滑隐藏 / 右上角账号与显示设置 / 详情页重排与内联截图")
+                        Text("V0.0.7 iOS 26 原生 Liquid Glass 底栏 / 修复版本号显示")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text("V0.0.6 玻璃底栏下滑隐藏 / 右上角账号与显示设置 / 详情页重排与内联截图")
                             .font(.caption2).foregroundStyle(.secondary)
                         Text("V0.0.5 外观模式（系统/浅色/深色/定时/亮度）/ 修复播放鉴权")
                             .font(.caption2).foregroundStyle(.secondary)

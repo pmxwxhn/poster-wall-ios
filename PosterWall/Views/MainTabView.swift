@@ -20,6 +20,40 @@ struct MainTabView: View {
     ]
 
     var body: some View {
+        Group {
+            if #available(iOS 26.0, *) {
+                liquidTabView
+            } else {
+                customTabView
+            }
+        }
+        .background(background)
+    }
+
+    /// iOS 26+：系统原生 Liquid Glass 悬浮标签栏 + 下滑自动收起
+    @available(iOS 26.0, *)
+    private var liquidTabView: some View {
+        TabView(selection: $tab) {
+            Tab("海报墙", systemImage: "square.grid.2x2.fill", value: 0) {
+                WallGridView()
+            }
+            Tab("演员", systemImage: "person.2.fill", value: 1) {
+                ActorsView()
+            }
+            Tab("收藏", systemImage: "heart.fill", value: 2) {
+                FavoritesView()
+            }
+            Tab("设置", systemImage: "gearshape.fill", value: 3) {
+                SettingsView(isSheet: false)
+            }
+        }
+        .tint(.pink)
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .environmentObject(chrome)
+    }
+
+    /// iOS 18–25：自绘玻璃底栏（内容延伸到屏幕底部，真实背景模糊）
+    private var customTabView: some View {
         ZStack(alignment: .bottom) {
             WallGridView()
                 .ignoresSafeArea(edges: .bottom)
@@ -45,7 +79,6 @@ struct MainTabView: View {
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .environmentObject(chrome)
-        .background(background)
     }
 
     private var glassBar: some View {
