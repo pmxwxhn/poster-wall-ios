@@ -81,8 +81,19 @@ struct PosterWallApp: App {
 
     private func bootstrap() async {
         let api = APIClient.shared
-        phase = .probing
         loginError = ""
+
+        // 快速路径：有上次成功的通道且本地有缓存 → 直接进主页展示缓存，网络刷新放后台
+        if !api.lastGoodBase.isEmpty, store.loadCached() {
+            api.customAddress = api.lastGoodBase
+            api.mode = .custom
+            await api.resolve(force: true)
+            phase = .ready
+            Task { await store.load(force: false) }
+            return
+        }
+
+        phase = .probing
 
         var raw: [(String, String, String)] = [
             ("lan", "局域网", api.defaultLAN),

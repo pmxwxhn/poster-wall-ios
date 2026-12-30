@@ -137,7 +137,9 @@ struct PlaylistDetailView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 10)], spacing: 12) {
                 ForEach(works) { w in
-                    NavigationLink(value: w) {
+                    NavigationLink {
+                        DetailView(work: w)
+                    } label: {
                         WorkCardView(work: w)
                     }
                     .buttonStyle(.plain)
@@ -145,11 +147,9 @@ struct PlaylistDetailView: View {
             }
             .padding(12)
         }
+        .contentMargins(.bottom, 100, for: .scrollContent)
         .navigationTitle(playlist.name)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: Work.self) { w in
-            DetailView(work: w)
-        }
         .task {
             loading = true
             codes = await store.playlistCodes(playlist.id)

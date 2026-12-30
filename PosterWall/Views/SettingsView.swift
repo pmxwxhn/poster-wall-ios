@@ -97,6 +97,8 @@ struct SettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("更新日志").font(.caption.weight(.semibold))
+                        Text("V0.0.9 缓存直进主页 / 海报内嵌播放 / 源名称 / 资源代理 / 官方截图修复")
+                            .font(.caption2).foregroundStyle(.secondary)
                         Text("V0.0.8 自定义播放器 / 截图双 Tab 与单图灯箱 / Face ID / 演员入口修复 / 卡片磨砂")
                             .font(.caption2).foregroundStyle(.secondary)
                         Text("V0.0.7 iOS 26 原生 Liquid Glass 底栏 / 修复版本号显示")

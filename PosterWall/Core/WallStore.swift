@@ -37,6 +37,32 @@ struct WallFilters: Equatable {
     }
 }
 
+struct PlaySource: Codable, Identifiable, Hashable {
+    let id: Int
+    let ext: String
+    let name: String
+    let hasSub: Bool
+}
+
+struct PlayResponse: Decodable {
+    let plays: [String: [PlaySourceRaw]]
+}
+
+struct PlaySourceRaw: Decodable {
+    let ext: String
+    let url: String
+    let name: String
+    let hasSub: Bool
+
+    init(from decoder: Decoder) throws {
+        var c = try decoder.unkeyedContainer()
+        ext = (try? c.decode(String.self)) ?? ""
+        url = (try? c.decode(String.self)) ?? ""
+        name = (try? c.decode(String.self)) ?? ""
+        hasSub = !c.isAtEnd
+    }
+}
+
 @MainActor
 final class WallStore: ObservableObject {
     static let shared = WallStore()
@@ -47,6 +73,7 @@ final class WallStore: ObservableObject {
     @Published var actors: [Actor] = []
     @Published var covers: CoversMap = [:]
     @Published var detail: DetailMap = [:]
+    @Published var playSources: [String: [PlaySource]] = [:]
     @Published var status: [String: String] = [:]
     @Published var fav: Set<String> = []
     @Published var playlists: [Playlist] = []
@@ -79,9 +106,24 @@ final class WallStore: ObservableObject {
     }
 
     func clearCache() {
-        for n in ["manifest.json", "index.json", "actors.json", "covers.json", "detail.json"] {
+        for n in ["manifest.json", "index.json", "actors.json", "covers.json", "detail.json", "plays.json"] {
             try? FileManager.default.removeItem(at: cacheFile(n))
         }
+    }
+
+    /// 从本地缓存直接恢复（离线可用），成功返回 true
+    func loadCached() -> Bool {
+        guard let w: IndexResponse = cachedJSON("index.json"),
+              let a: ActorsResponse = cachedJSON("actors.json"),
+              let m: Manifest = cachedJSON("manifest.json") else { return false }
+        manifest = m
+        works = w.works
+        actors = a.actors
+        covers = cachedJSON("covers.json") ?? [:]
+        detail = cachedJSON("detail.json") ?? [:]
+        playSources = cachedJSON("plays.json") ?? [:]
+        buildHaystack()
+        return true
     }
 
     // MARK: - 数据加载
@@ -106,6 +148,7 @@ final class WallStore: ObservableObject {
                 actors = a.actors
                 covers = cachedJSON("covers.json") ?? [:]
                 detail = cachedJSON("detail.json") ?? [:]
+                playSources = cachedJSON("plays.json") ?? [:]
                 buildHaystack()
                 loadingText = "同步账号状态…"
                 await refreshUserState()
@@ -134,8 +177,9 @@ final class WallStore: ObservableObject {
             loadingText = "同步账号状态…"
             await refreshUserState()
             await refreshStatus()
-            // 后台预热详情，不阻塞首屏
+            // 后台预热详情与播放源，不阻塞首屏
             Task { await loadDetail() }
+            Task { await loadPlayMap(v: remote.v) }
         } catch {
             errorMessage = "\(error.localizedDescription)\n当前入口：\(api.currentBaseString)"
         }
@@ -159,6 +203,28 @@ final class WallStore: ObservableObject {
     func refreshStatus() async {
         if let s: StatusResponse = try? await api.request("/api/wall/status", cache: .reloadIgnoringLocalCacheData) {
             status = s.st
+        }
+    }
+
+    /// 播放源（/wall-data/play.json，key 为 norm 后的番号）：用于播放器显示源名称与直接切换
+    func loadPlayMap(v: Int? = nil) async {
+        if !playSources.isEmpty { return }
+        if let cached: [String: [PlaySource]] = cachedJSON("plays.json"), !cached.isEmpty {
+            playSources = cached
+        }
+        let ver = v ?? manifest?.v ?? 0
+        let path = ver > 0 ? "/wall-data/play.json?v=\(ver)" : "/wall-data/play.json"
+        if let resp: PlayResponse = try? await api.request(path) {
+            var out: [String: [PlaySource]] = [:]
+            for (code, arr) in resp.plays {
+                var list: [PlaySource] = []
+                for (i, s) in arr.enumerated() where !s.url.isEmpty {
+                    list.append(PlaySource(id: i, ext: s.ext, name: s.name, hasSub: s.hasSub))
+                }
+                if !list.isEmpty { out[code] = list }
+            }
+            playSources = out
+            if let d = try? JSONEncoder().encode(out) { saveCache("plays.json", d) }
         }
     }
 

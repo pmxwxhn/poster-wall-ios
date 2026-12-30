@@ -8,13 +8,17 @@ struct DetailView: View {
 
     @State private var side: CoverSide = .landscape
     @State private var showPlaylist = false
-    @State private var showPlayer = false
+    @State private var showFullPlayer = false
     @State private var showTrailer = false
     @State private var showViewer = false
     @State private var trailerURL: URL?
-    @State private var availableSources: [Int] = []
     @State private var copied = false
     @State private var detailReady = false
+
+    @StateObject private var player = PlayerModel()
+    @StateObject private var trailerModel = PlayerModel()
+    @State private var inlinePlaying = false
+    @State private var currentSource = 0
 
     @State private var shots = ShotSet()
     @State private var shotsLoading = false
@@ -75,26 +79,31 @@ struct DetailView: View {
         .fullScreenCover(isPresented: $showViewer) {
             ShotViewer(images: viewerImages, title: viewerTitle, startIndex: viewerIndex)
         }
-        .fullScreenCover(isPresented: $showPlayer) {
+        .fullScreenCover(isPresented: $showFullPlayer) {
             PlayerScreen(
+                model: player,
                 title: work.title,
-                sourceIndices: availableSources,
-                urlFor: { idx in APIClient.shared.streamURL(work.k, index: idx) },
-                onClose: { showPlayer = false }
+                sources: playList,
+                currentSource: $currentSource,
+                onSwitch: { idx in playSource(idx) },
+                onClose: { showFullPlayer = false },
+                urlCode: work.k
             )
         }
         .fullScreenCover(isPresented: $showTrailer) {
             PlayerScreen(
+                model: trailerModel,
                 title: "\(work.k) 预告",
-                sourceIndices: [0],
-                urlFor: { _ in trailerURL },
-                onClose: { showTrailer = false }
+                sources: [],
+                currentSource: .constant(0),
+                onSwitch: { _ in },
+                onClose: { showTrailer = false; trailerModel.pause() }
             )
         }
         .task {
             await store.loadDetail()
             detailReady = true
-            await checkPlayable()
+            await store.loadPlayMap()
             shotsLoading = true
             shots = await ShotLoader.load(detail: store.detail[work.k], code: work.k)
             shotsLoading = false
@@ -107,7 +116,23 @@ struct DetailView: View {
 
     // MARK: - 顶部大图
 
+    @ViewBuilder
     private var backdrop: some View {
+        if inlinePlaying {
+            InlinePlayerView(
+                model: player,
+                onToggleFullscreen: { showFullPlayer = true },
+                onClose: {
+                    inlinePlaying = false
+                    player.pause()
+                }
+            )
+        } else {
+            coverBackdrop
+        }
+    }
+
+    private var coverBackdrop: some View {
         ZStack(alignment: .bottom) {
             ZStack(alignment: .bottomTrailing) {
                 CoverImage(urls: coverURLs, showProgress: true, fit: true)
@@ -115,6 +140,21 @@ struct DetailView: View {
                     .frame(height: 280)
                     .background(Color(.secondarySystemBackground))
                     .clipped()
+                    .overlay {
+                        if !playList.isEmpty {
+                            Button { startInlinePlay() } label: {
+                                ZStack {
+                                    Circle().fill(.ultraThinMaterial).frame(width: 66, height: 66)
+                                    Image(systemName: "play.fill")
+                                        .font(.title2.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .offset(x: 2)
+                                }
+                                .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 Button {
                     side = (side == .landscape) ? .portrait : .landscape
                 } label: {
@@ -179,16 +219,6 @@ struct DetailView: View {
 
     private var actionRow: some View {
         HStack(spacing: 10) {
-            if !availableSources.isEmpty {
-                Button { showPlayer = true } label: {
-                    Label("立即播放", systemImage: "play.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.pink)
-            }
             iconAction(store.fav.contains(work.k) ? "heart.fill" : "heart",
                        color: store.fav.contains(work.k) ? .pink : .primary) {
                 store.toggleFav(work.k)
@@ -199,6 +229,7 @@ struct DetailView: View {
                 copied = true
             }
             iconAction("play.rectangle", color: .primary) { openTrailer() }
+            Spacer()
         }
         .padding(.horizontal, 16)
     }
@@ -349,21 +380,23 @@ struct DetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 10)
             } else {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(Array(currentShotImages.enumerated()), id: \.offset) { idx, img in
-                        Button {
-                            openViewer(idx)
-                        } label: {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(height: 96)
-                                .frame(maxWidth: .infinity)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                .clipped()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(currentShotImages.enumerated()), id: \.offset) { idx, img in
+                            Button {
+                                openViewer(idx)
+                            } label: {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 170, height: 100)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .clipped()
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
+                    .padding(.vertical, 2)
                 }
             }
         }
@@ -501,29 +534,34 @@ struct DetailView: View {
         return r
     }
 
+    private var playList: [PlaySource] {
+        store.playSources[ShotLoader.normCode(work.k)] ?? []
+    }
+
+    private func startInlinePlay() {
+        guard let first = playList.first,
+              let u = APIClient.shared.streamURL(work.k, index: first.id) else { return }
+        currentSource = first.id
+        player.load(u)
+        inlinePlaying = true
+    }
+
+    private func playSource(_ id: Int) {
+        currentSource = id
+        if let u = APIClient.shared.streamURL(work.k, index: id) {
+            player.load(u)
+        }
+    }
+
     private func openTrailer() {
         Task {
             if let r = try? await APIClient.shared.trailer(work.k),
                let s = r.src,
                let u = APIClient.shared.absolute(s) {
                 trailerURL = u
+                trailerModel.load(u)
                 showTrailer = true
             }
         }
-    }
-
-    private func checkPlayable() async {
-        var found: [Int] = []
-        for i in 0..<6 {
-            guard let u = APIClient.shared.streamURL(work.k, index: i) else { break }
-            var req = URLRequest(url: u)
-            req.httpMethod = "HEAD"
-            req.timeoutInterval = 6
-            if let (_, resp) = try? await URLSession.shared.data(for: req) {
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                if (200..<300).contains(code) { found.append(i) }
-            }
-        }
-        availableSources = found
     }
 }

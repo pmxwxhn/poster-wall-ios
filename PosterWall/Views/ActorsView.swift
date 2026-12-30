@@ -70,9 +70,6 @@ struct ActorsView: View {
             .navigationTitle("演员")
             .searchable(text: $query, prompt: "搜索演员")
             .contentMargins(.bottom, 100, for: .scrollContent)
-            .navigationDestination(for: Work.self) { w in
-                DetailView(work: w)
-            }
         }
     }
 
@@ -112,7 +109,9 @@ struct ActorWorksView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 10)], spacing: 12) {
                 ForEach(list) { w in
-                    NavigationLink(value: w) {
+                    NavigationLink {
+                        DetailView(work: w)
+                    } label: {
                         WorkCardView(work: w)
                     }
                     .buttonStyle(.plain)
@@ -120,6 +119,7 @@ struct ActorWorksView: View {
             }
             .padding(12)
         }
+        .contentMargins(.bottom, 100, for: .scrollContent)
         .navigationTitle(actorName)
         .navigationBarTitleDisplayMode(.inline)
     }

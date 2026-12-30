@@ -51,7 +51,8 @@ enum ShotLoader {
     private static func loadOfficial(_ d: WorkDetail, code: String) async -> [UIImage] {
         let files = d.lf
         guard !files.isEmpty else { return [] }
-        let enc = code.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? code
+        let fk = normCode(code)
+        let enc = fk.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? fk
         let urls: [URL] = files.compactMap { f in
             let fe = f.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? f
             return APIClient.shared.absolute("/wall-fanart/\(enc)/\(fe)")
@@ -65,5 +66,17 @@ enum ShotLoader {
             return out.sorted { $0.0 < $1.0 }
         }
         return results.compactMap { $0.1 }
+    }
+
+    /// 与 web 端 norm() 一致：去非字母数字、转大写、数字去前导零（CAWD-992 → CAWD992，ABW-096 → ABW96）
+    static func normCode(_ code: String) -> String {
+        let s = code.uppercased().filter { $0.isLetter || $0.isNumber }
+        guard let re = try? NSRegularExpression(pattern: "^(.*?)(\\d+)$") else { return s }
+        let ns = s as NSString
+        guard let m = re.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges == 3 else { return s }
+        let prefix = ns.substring(with: m.range(at: 1))
+        let digits = ns.substring(with: m.range(at: 2))
+        return prefix + String(Int(digits) ?? 0)
     }
 }

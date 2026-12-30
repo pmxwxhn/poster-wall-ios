@@ -73,6 +73,9 @@ struct WallGridView: View {
 
     private var wallGrid: some View {
         ScrollView {
+            if let err = store.errorMessage, !store.works.isEmpty {
+                errorBanner(err)
+            }
             LazyVGrid(columns: prefs.gridColumns, spacing: 12) {
                 ForEach(Array(list.prefix(shown)), id: \.k) { w in
                     cardRow(w)
@@ -95,6 +98,25 @@ struct WallGridView: View {
             handleScroll(oldValue, newValue)
         }
         .contentMargins(.bottom, 100, for: .scrollContent)
+    }
+
+    private func errorBanner(_ err: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("联网失败，请检查网络通道").font(.caption.weight(.semibold))
+                Text("\(err) · 可在底部「设置」切换通道").font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer()
+            Button("重试") { Task { await store.load(force: true) } }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .tint(.pink)
+        }
+        .padding(10)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
     }
 
     private func handleScroll(_ oldValue: CGFloat, _ newValue: CGFloat) {
