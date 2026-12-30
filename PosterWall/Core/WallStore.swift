@@ -97,32 +97,6 @@ struct PlaySourceRaw: Decodable {
     }
 }
 
-struct PlaySource: Codable, Identifiable, Hashable {
-    let id: Int
-    let ext: String
-    let name: String
-    let hasSub: Bool
-}
-
-struct PlayResponse: Decodable {
-    let plays: [String: [PlaySourceRaw]]
-}
-
-struct PlaySourceRaw: Decodable {
-    let ext: String
-    let url: String
-    let name: String
-    let hasSub: Bool
-
-    init(from decoder: Decoder) throws {
-        var c = try decoder.unkeyedContainer()
-        ext = (try? c.decode(String.self)) ?? ""
-        url = (try? c.decode(String.self)) ?? ""
-        name = (try? c.decode(String.self)) ?? ""
-        hasSub = !c.isAtEnd
-    }
-}
-
 @MainActor
 final class WallStore: ObservableObject {
     static let shared = WallStore()
