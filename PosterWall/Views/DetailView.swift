@@ -19,6 +19,7 @@ struct DetailView: View {
     @State private var inlinePlaying = false
     @State private var currentSource = 0
     @ObservedObject private var history = PlaybackHistory.shared
+    @ObservedObject private var prefs = WallPrefs.shared
 
     @State private var shots = ShotSet()
     @State private var shotsLoading = false
@@ -27,8 +28,13 @@ struct DetailView: View {
 
     private var detail: WorkDetail? { store.detail[work.k] }
 
+    /// 跟随主页封面模式：主页横版大图 → 详情也为横版；竖版海报 → 竖版
+    private var coverSide: CoverSide {
+        prefs.coverMode == .landscape ? .landscape : .portrait
+    }
+
     private var posterURLs: [URL] {
-        APIClient.shared.coverCandidates(work, covers: store.covers, tier: .quality, side: .portrait)
+        APIClient.shared.coverCandidates(work, covers: store.covers, tier: .quality, side: coverSide)
     }
 
     private var tags: [String] {
@@ -53,21 +59,25 @@ struct DetailView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            backgroundPoster
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    mediaBlock
-                    titleBlock
-                    actionRow
-                    keyInfoCard
-                    genresBlock
-                    synopsisBlock
-                    castBlock
-                    shotsBlock
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            ZStack(alignment: .top) {
+                backgroundPoster
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        mediaBlock(width: max(0, w - 32))
+                        titleBlock
+                        actionRow
+                        keyInfoCard
+                        genresBlock
+                        synopsisBlock
+                        castBlock
+                        shotsBlock
+                    }
+                    .frame(width: w, alignment: .leading)
+                    .padding(.top, 8)
+                    .padding(.bottom, 60)
                 }
-                .padding(.top, 8)
-                .padding(.bottom, 60)
             }
         }
         .navigationTitle(work.k)
@@ -136,14 +146,16 @@ struct DetailView: View {
             CoverImage(urls: posterURLs, maxPixel: 900)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .blur(radius: 34)
-                .scaleEffect(1.18)
-                .overlay(Color.black.opacity(0.42))
+                .blur(radius: 48)
+                .scaleEffect(1.35)
+                .overlay(Color.black.opacity(0.32))
+            // 叠加毛玻璃材质，让背景呈现明显磨砂质感
+            Rectangle().fill(.ultraThinMaterial).opacity(0.62)
             LinearGradient(
                 colors: [
-                    Color(.systemBackground).opacity(0.10),
-                    Color(.systemBackground).opacity(0.55),
-                    Color(.systemBackground).opacity(0.94)
+                    Color(.systemBackground).opacity(0.06),
+                    Color(.systemBackground).opacity(0.45),
+                    Color(.systemBackground).opacity(0.90)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -155,7 +167,7 @@ struct DetailView: View {
     // MARK: - 海报 / 内嵌播放
 
     @ViewBuilder
-    private var mediaBlock: some View {
+    private func mediaBlock(width: CGFloat) -> some View {
         if inlinePlaying {
             InlinePlayerView(
                 model: player,
@@ -171,58 +183,57 @@ struct DetailView: View {
                 onRetry: { playSource(currentSource) }
             )
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .frame(maxWidth: .infinity)
+            .frame(width: width)
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.14), lineWidth: 0.8))
             .padding(.horizontal, 16)
         } else {
-            posterCard
+            posterCard(width: width)
         }
     }
 
-    private var posterCard: some View {
-        HStack {
-            Spacer(minLength: 0)
-            ZStack {
-                CoverImage(urls: posterURLs, showProgress: true, fit: true, maxPixel: 1000)
-                    .frame(width: 226, height: 339)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(.white.opacity(0.20), lineWidth: 1)
-                    .frame(width: 226, height: 339)
-                if !playList.isEmpty {
-                    Button { startInlinePlay() } label: {
-                        ZStack {
-                            Circle().fill(.ultraThinMaterial).frame(width: 64, height: 64)
-                            Image(systemName: "play.fill")
-                                .font(.title2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .offset(x: 2)
-                        }
-                        .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
+    /// 海报宽度铺满内容区（手机屏幕宽度 - 左右 16），高度按当前模式比例自适应；完整显示不裁切
+    private func posterCard(width: CGFloat) -> some View {
+        let pw = max(160, width)
+        let ph: CGFloat = coverSide == .portrait ? pw * 1.5 : pw / 1.484
+        return ZStack {
+            CoverImage(urls: posterURLs, showProgress: true, fit: true, maxPixel: 1200)
+                .frame(width: pw, height: ph)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 1)
+                .frame(width: pw, height: ph)
+            if !playList.isEmpty {
+                Button { startInlinePlay() } label: {
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial).frame(width: 68, height: 68)
+                        Image(systemName: "play.fill")
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .offset(x: 2)
                     }
-                    .buttonStyle(.plain)
-                } else if !detailReady {
-                    ProgressView().tint(.white).padding(10).background(.ultraThinMaterial, in: Circle())
+                    .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
                 }
-                if let rec = lastRecord, rec.progress > 5, rec.fraction < 0.97 {
-                    VStack {
-                        Spacer()
-                        HStack(spacing: 5) {
-                            Image(systemName: "clock.arrow.circlepath").font(.system(size: 9, weight: .bold))
-                            Text("上次看到 \(fmtTime(rec.progress))").font(.system(size: 10, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.bottom, 10)
+                .buttonStyle(.plain)
+            } else if !detailReady {
+                ProgressView().tint(.white).padding(10).background(.ultraThinMaterial, in: Circle())
+            }
+            if let rec = lastRecord, rec.progress > 5, rec.fraction < 0.97 {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 9, weight: .bold))
+                        Text("上次看到 \(fmtTime(rec.progress))").font(.system(size: 10, weight: .semibold))
                     }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.bottom, 12)
                 }
             }
-            .frame(width: 226, height: 339)
-            .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
-            Spacer(minLength: 0)
         }
+        .frame(width: pw, height: ph)
+        .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
         .padding(.horizontal, 16)
     }
 

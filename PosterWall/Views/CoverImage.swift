@@ -25,7 +25,7 @@ final class ImageCache {
         )
         cfg.requestCachePolicy = .returnCacheDataElseLoad
         cfg.timeoutIntervalForRequest = 20
-        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.httpMaximumConnectionsPerHost = 5
         session = URLSession(configuration: cfg)
     }
 
@@ -51,13 +51,20 @@ final class ImageCache {
         }
         let task = Task<UIImage?, Never> { [weak self] in
             guard let self = self else { return nil }
-            var req = URLRequest(url: url)
-            req.cachePolicy = .returnCacheDataElseLoad
-            guard let (data, resp) = try? await self.session.data(for: req),
-                  (resp as? HTTPURLResponse)?.statusCode == 200,
-                  let img = ImageCache.downsample(data: data, maxPixel: maxPixel) else { return nil }
-            self.cache.setObject(img, forKey: key as NSString, cost: data.count / 2)
-            return img
+            // 失败重试一次（网络抖动 / 服务端短暂繁忙）
+            for attempt in 0..<2 {
+                var req = URLRequest(url: url)
+                req.cachePolicy = .returnCacheDataElseLoad
+                req.timeoutInterval = 18
+                if let (data, resp) = try? await self.session.data(for: req),
+                   (resp as? HTTPURLResponse)?.statusCode == 200,
+                   let img = ImageCache.downsample(data: data, maxPixel: maxPixel) {
+                    self.cache.setObject(img, forKey: key as NSString, cost: data.count / 2)
+                    return img
+                }
+                if attempt == 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
+            }
+            return nil
         }
         inflight[key] = task
         lock.unlock()
@@ -138,7 +145,7 @@ struct CoverImage: View {
             image = hit
             return
         }
-        if image != nil { image = nil }
+        // 注意：刷新/复用视图时不清空已显示的图片，新图加载成功后再替换，避免下拉刷新后整屏变白
         for u in urls {
             if Task.isCancelled { return }
             if let img = await ImageCache.shared.image(for: u, maxPixel: maxPixel) {

@@ -115,14 +115,14 @@ final class WallStore: ObservableObject {
 
     /// 从本地缓存直接恢复（离线可用），成功返回 true
     func loadCached() -> Bool {
-        guard let w: IndexResponse = cachedJSON("index.json"),
-              let a: ActorsResponse = cachedJSON("actors.json"),
+        // 缓存文件保存的是数组（encode(ir.works) / encode(ar.actors)），此前误按包装对象解码导致永远命中失败
+        guard let w: [Work] = cachedJSON("index.json"),
+              let a: [Actor] = cachedJSON("actors.json"),
               let m: Manifest = cachedJSON("manifest.json") else { return false }
         manifest = m
-        works = w.works
-        actors = a.actors
+        works = w
+        actors = a
         covers = cachedJSON("covers.json") ?? [:]
-        detail = cachedJSON("detail.json") ?? [:]
         playSources = cachedJSON("plays.json") ?? [:]
         buildHaystack()
         return true
@@ -143,13 +143,12 @@ final class WallStore: ObservableObject {
             let local: Manifest? = cachedJSON("manifest.json")
 
             if !force, let local = local, local.v == remote.v,
-               let w: IndexResponse = cachedJSON("index.json"),
-               let a: ActorsResponse = cachedJSON("actors.json") {
+               let w: [Work] = cachedJSON("index.json"),
+               let a: [Actor] = cachedJSON("actors.json") {
                 manifest = remote
-                works = w.works
-                actors = a.actors
+                works = w
+                actors = a
                 covers = cachedJSON("covers.json") ?? [:]
-                detail = cachedJSON("detail.json") ?? [:]
                 playSources = cachedJSON("plays.json") ?? [:]
                 buildHaystack()
                 loadingText = "同步账号状态…"
@@ -189,14 +188,22 @@ final class WallStore: ObservableObject {
 
     func loadDetail() async {
         guard detail.isEmpty, let v = manifest?.v else { return }
-        if let cached: DetailMap = cachedJSON("detail.json") {
-            detail = cached
+        let file = cacheFile("detail.json")
+        let cached: DetailMap? = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            return try? JSONDecoder().decode(DetailMap.self, from: data)
+        }.value
+        if let c = cached, !c.isEmpty {
+            detail = c
             return
         }
         do {
             let d: DetailMap = try await api.request("/wall-data/detail.json?v=\(v)")
             detail = d
-            if let data = try? JSONEncoder().encode(d) { saveCache("detail.json", data) }
+            let data = try? JSONEncoder().encode(d)
+            Task.detached(priority: .utility) {
+                if let data = data { try? data.write(to: file, options: .atomic) }
+            }
         } catch {
             // 详情失败不影响主墙
         }
@@ -380,11 +387,12 @@ final class WallStore: ObservableObject {
     var carouselWorks: [Work] {
         let newest = works.sorted {
             $0.ad != $1.ad ? $0.ad > $1.ad : $0.adt > $1.adt
-        }.prefix(160)
+        }.prefix(200)
+        let withCover = newest.filter { w in
+            w.s > 0 && (covers[w.k] != nil || w.big == 1 || w.th == 1 || !w.c.isEmpty)
+        }
         return Array(
-            newest.filter { $0.s > 0 }
-                .sorted { $0.s != $1.s ? $0.s > $1.s : $0.n > $1.n }
-                .prefix(10)
+            withCover.sorted { $0.s != $1.s ? $0.s > $1.s : $0.n > $1.n }.prefix(10)
         )
     }
 }

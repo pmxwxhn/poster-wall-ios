@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UIKit
 import LocalAuthentication
 
@@ -13,6 +14,7 @@ struct PosterWallApp: App {
     @State private var loginError = ""
     @State private var showSettings = false
     @State private var unlocked = !UserDefaults.standard.bool(forKey: "pw.faceid")
+    @State private var privacyBlur = false
 
     var body: some Scene {
         WindowGroup {
@@ -35,11 +37,34 @@ struct PosterWallApp: App {
                 }
             }
             .preferredColorScheme(theme.preferred)
+            .blur(radius: privacyBlur ? 24 : 0)
+            .overlay {
+                if privacyBlur {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+                        VStack(spacing: 12) {
+                            Image(systemName: "play.tv.fill")
+                                .font(.system(size: 44, weight: .semibold))
+                                .foregroundStyle(.pink)
+                            Text("影视中心")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .ignoresSafeArea()
+                }
+            }
             .sheet(isPresented: $showSettings) {
                 SettingsView(isSheet: true)
                     .environmentObject(store)
             }
             .task { await bootstrap() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                privacyBlur = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                privacyBlur = false
+            }
             .onChange(of: scenePhase) { _, p in
                 // 仅在真正进入后台时上锁，避免 Face ID 弹窗触发 willResignActive 导致反复锁定
                 if p == .background, UserDefaults.standard.bool(forKey: "pw.faceid") {
@@ -83,10 +108,9 @@ struct PosterWallApp: App {
         let api = APIClient.shared
         loginError = ""
 
-        // 快速路径：有上次成功的通道且本地有缓存 → 直接进主页展示缓存，网络刷新放后台
-        if !api.lastGoodBase.isEmpty, store.loadCached() {
-            // 仅临时使用上次成功地址展示缓存，不改写用户选择的入口模式；后台 refresh 时会重新探测
-            api.setStartupBase(api.lastGoodBase)
+        // 快速路径：本地有缓存 → 直接进主页展示缓存（秒开），网络探测与刷新全部放后台
+        if store.loadCached() {
+            api.setStartupBase(api.lastGoodBase.isEmpty ? api.defaultLAN : api.lastGoodBase)
             phase = .ready
             Task { await store.load(force: false) }
             return
@@ -113,7 +137,8 @@ struct PosterWallApp: App {
             for c in list {
                 group.addTask {
                     let url = URL(string: APIClient.normalize(c.address))!
-                    return (c.id, await api.probe(url, timeout: 1.6))
+                    let t: TimeInterval = (c.id == "lan") ? 1.6 : 5.0
+                    return (c.id, await api.probe(url, timeout: t, attempts: 1))
                 }
             }
             var out: [(String, Bool)] = []
@@ -142,8 +167,6 @@ struct PosterWallApp: App {
 
         connectedAddress = chosen.address
         api.setStartupBase(chosen.address)
-        // 按用户当前模式（默认自动：局域网优先、公网兜底）正式解析入口，不再强制写死自定义地址
-        await api.resolve(force: true)
 
         // 已保存凭据则自动登录，直接进入主页面
         if api.hasSavedCredentials {

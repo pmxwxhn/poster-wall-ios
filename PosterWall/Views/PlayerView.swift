@@ -6,10 +6,57 @@ import MediaPlayer
 
 // MARK: - 资源代理：拦截播放请求，由 URLSession 携带登录 Cookie 并透传 Range
 
-final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
+final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
     static let scheme = "pwstream"
-    private var tasks: [ObjectIdentifier: URLSessionTask] = [:]
+
+    private struct Pending {
+        let request: AVAssetResourceLoadingRequest
+        let wantStart: Int64
+        let wantLen: Int64
+        var received: Int64 = 0
+        var sent: Int64 = 0
+        var status: Int = 0
+    }
+
+    private var pending: [Int: Pending] = [:]
+    private var taskMap: [Int: URLSessionDataTask] = [:]
     private let lock = NSLock()
+    private var session: URLSession!
+    private var closed = false
+    let delegateQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    override init() {
+        super.init()
+        let cfg = URLSessionConfiguration.default
+        cfg.httpCookieStorage = .shared
+        cfg.httpShouldSetCookies = true
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForRequest = 30
+        cfg.httpMaximumConnectionsPerHost = 4
+        session = URLSession(configuration: cfg, delegate: self, delegateQueue: delegateQueue)
+    }
+
+    /// 切换片源/关闭播放器时释放会话并结束未完成请求
+    func shutdown() {
+        lock.lock()
+        if closed { lock.unlock(); return }
+        closed = true
+        let all = pending
+        pending.removeAll()
+        let tasks = taskMap
+        taskMap.removeAll()
+        lock.unlock()
+        for (_, t) in tasks { t.cancel() }
+        for (_, p) in all {
+            p.request.finishLoading(with: NSError(domain: "PosterWall", code: -999, userInfo: [NSLocalizedDescriptionKey: "已取消"]))
+        }
+        session.invalidateAndCancel()
+    }
 
     static func proxiedURL(_ url: URL) -> URL? {
         guard let scheme = url.scheme, let host = url.host else { return nil }
@@ -36,24 +83,25 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
     }
 
     /// 从 Content-Range 解析资源总长度：bytes 0-1/9329158415 → 9329158415
-    private static func totalLength(from http: HTTPURLResponse, fallback: Int64) -> Int64 {
+    private static func totalLength(from http: HTTPURLResponse, wantLen: Int64) -> Int64 {
         if let cr = http.value(forHTTPHeaderField: "Content-Range"),
            let slash = cr.lastIndex(of: "/") {
             let tail = cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)
             if let n = Int64(tail), n > 0 { return n }
         }
         if http.statusCode == 200 && http.expectedContentLength > 0 { return http.expectedContentLength }
-        return fallback > 0 ? fallback : http.expectedContentLength
+        return http.expectedContentLength
     }
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
         guard let orig = originalURL(from: loadingRequest.request.url) else { return false }
+        lock.lock()
+        if closed { lock.unlock(); return false }
+        lock.unlock()
+
         var req = URLRequest(url: orig)
         req.httpMethod = "GET"
         req.timeoutInterval = 30
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-
-        // 以 dataRequest 的区间为准（AVPlayer 首帧通常请求 bytes=0-1 探测）
         var wantStart: Int64 = 0
         var wantLen: Int64 = -1
         if let dr = loadingRequest.dataRequest {
@@ -64,68 +112,136 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
                 wantLen = Int64(dr.requestedLength)
             }
         }
-        if let range = loadingRequest.request.value(forHTTPHeaderField: "Range"), wantLen < 0, wantStart == 0 {
-            req.setValue(range, forHTTPHeaderField: "Range")
-        } else if wantLen > 0 {
+        if wantLen > 0 {
             req.setValue("bytes=\(wantStart)-\(wantStart + wantLen - 1)", forHTTPHeaderField: "Range")
         } else if wantStart > 0 {
             req.setValue("bytes=\(wantStart)-", forHTTPHeaderField: "Range")
         }
 
-        let key = ObjectIdentifier(loadingRequest)
-        let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
-            self?.lock.lock()
-            self?.tasks.removeValue(forKey: key)
-            self?.lock.unlock()
-            if loadingRequest.isCancelled { return }
-            if let error = error {
-                loadingRequest.finishLoading(with: error)
-                return
-            }
-            guard let http = response as? HTTPURLResponse else {
-                loadingRequest.finishLoading(with: NSError(domain: "PosterWall", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效响应"]))
-                return
-            }
-            let mime = (http.mimeType ?? "").lowercased()
-            if !(200..<300).contains(http.statusCode) || mime.contains("html") || mime.contains("json") {
-                let msg = http.statusCode == 401 ? "需要登录公网访问口令" : "服务器返回错误（HTTP \(http.statusCode)）"
-                loadingRequest.finishLoading(with: NSError(domain: "PosterWall", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg]))
-                return
-            }
-            if let info = loadingRequest.contentInformationRequest {
-                let total = StreamResourceLoader.totalLength(from: http, fallback: wantLen > 0 && http.statusCode == 206 ? -1 : http.expectedContentLength)
-                info.isByteRangeAccessSupported = true
-                if total > 0 { info.contentLength = total }
-                let fixedMime = mime.isEmpty ? "video/mp4" : mime
-                info.contentType = UTType(mimeType: fixedMime)?.identifier ?? "public.mpeg-4"
-            }
-            if let dr = loadingRequest.dataRequest, let d = data {
-                var payload = d
-                // 服务端忽略 Range 返回 200 时，自行切出所需区间
-                if http.statusCode == 200 && wantStart > 0 {
-                    let startIdx = Int(min(wantStart, Int64(d.count)))
-                    payload = d.subdata(in: startIdx..<d.count)
-                }
-                if wantLen > 0 && payload.count > Int(wantLen) {
-                    payload = payload.prefix(Int(wantLen))
-                }
-                dr.respond(with: payload)
-            }
-            loadingRequest.finishLoading()
-        }
+        let task = session.dataTask(with: req)
+        let id = task.taskIdentifier
         lock.lock()
-        tasks[key] = task
+        pending[id] = Pending(request: loadingRequest, wantStart: wantStart, wantLen: wantLen)
+        taskMap[id] = task
         lock.unlock()
         task.resume()
         return true
     }
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel loadingRequest: AVAssetResourceLoadingRequest) {
-        let key = ObjectIdentifier(loadingRequest)
         lock.lock()
-        let t = tasks.removeValue(forKey: key)
+        var cancelId: Int?
+        for (id, p) in pending where p.request === loadingRequest {
+            cancelId = id
+            break
+        }
+        var task: URLSessionDataTask?
+        if let id = cancelId {
+            pending.removeValue(forKey: id)
+            task = taskMap.removeValue(forKey: id)
+        }
         lock.unlock()
-        t?.cancel()
+        task?.cancel()
+    }
+
+    // MARK: URLSessionDataDelegate（收到响应头即回填总长度，数据边到边转发，降低起播延迟）
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let id = dataTask.taskIdentifier
+        lock.lock()
+        guard var p = pending[id] else {
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        let http = response as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        let mime = ((http?.mimeType) ?? "").lowercased()
+        if code == 401 || !(200..<300).contains(code) || mime.contains("html") || mime.contains("json") {
+            let msg = code == 401 ? "需要登录公网访问口令" : "服务器返回错误（HTTP \(code)）"
+            pending.removeValue(forKey: id)
+            taskMap.removeValue(forKey: id)
+            lock.unlock()
+            p.request.finishLoading(with: NSError(domain: "PosterWall", code: code == 401 ? 401 : -2, userInfo: [NSLocalizedDescriptionKey: msg]))
+            completionHandler(.cancel)
+            return
+        }
+        p.status = code
+        pending[id] = p
+        if let info = p.request.contentInformationRequest, let http = http {
+            let total = Self.totalLength(from: http, wantLen: p.wantLen)
+            info.isByteRangeAccessSupported = true
+            if total > 0 { info.contentLength = total }
+            let fixedMime = mime.isEmpty ? "video/mp4" : mime
+            info.contentType = UTType(mimeType: fixedMime)?.identifier ?? "public.mpeg-4"
+        }
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let id = dataTask.taskIdentifier
+        lock.lock()
+        guard var p = pending[id] else {
+            lock.unlock()
+            return
+        }
+        let chunkStart = p.received
+        let chunkEnd = chunkStart + Int64(data.count)
+        p.received = chunkEnd
+
+        var payload = data
+        // 服务端忽略 Range 返回 200 时，跳过起始偏移之前的数据
+        if p.status == 200 && p.wantStart > chunkStart {
+            if p.wantStart >= chunkEnd {
+                pending[id] = p
+                lock.unlock()
+                return
+            }
+            let cut = Int(p.wantStart - chunkStart)
+            if cut < payload.count { payload = payload.subdata(in: cut..<payload.count) } else { payload = Data() }
+        }
+        if p.wantLen > 0 {
+            let remain = p.wantLen - p.sent
+            if remain <= 0 {
+                pending[id] = p
+                lock.unlock()
+                return
+            }
+            if Int64(payload.count) > remain {
+                payload = payload.prefix(Int(remain))
+            }
+        }
+        p.sent += Int64(payload.count)
+        let finished = p.wantLen > 0 && p.sent >= p.wantLen
+        if finished {
+            pending.removeValue(forKey: id)
+            taskMap.removeValue(forKey: id)
+        } else {
+            pending[id] = p
+        }
+        let request = p.request
+        lock.unlock()
+
+        if !payload.isEmpty { request.dataRequest?.respond(with: payload) }
+        if finished {
+            request.finishLoading()
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let id = task.taskIdentifier
+        lock.lock()
+        let p = pending.removeValue(forKey: id)
+        taskMap.removeValue(forKey: id)
+        lock.unlock()
+        guard let p = p else { return }
+        if let error = error {
+            p.request.finishLoading(with: error)
+        } else {
+            p.request.finishLoading()
+        }
     }
 }
 
@@ -188,6 +304,7 @@ final class PlayerModel: ObservableObject {
         statusObs?.invalidate()
         timeObs?.invalidate()
         if let e = endObs { NotificationCenter.default.removeObserver(e) }
+        loader?.shutdown()
     }
 
     private var originalURL: URL?
@@ -215,7 +332,7 @@ final class PlayerModel: ObservableObject {
             let loader = StreamResourceLoader()
             self.loader = loader
             asset = AVURLAsset(url: proxied)
-            asset.resourceLoader.setDelegate(loader, queue: .main)
+            asset.resourceLoader.setDelegate(loader, queue: loader.delegateQueue)
         } else {
             self.loader = nil
             asset = AVURLAsset(url: url)
@@ -292,6 +409,8 @@ final class PlayerModel: ObservableObject {
         statusObs?.invalidate(); statusObs = nil
         timeObs?.invalidate(); timeObs = nil
         if let e = endObs { NotificationCenter.default.removeObserver(e); endObs = nil }
+        loader?.shutdown()
+        loader = nil
     }
 
     func togglePlay() {
@@ -456,19 +575,26 @@ struct InlinePlayerView: View {
             }
             .padding(10)
             Spacer()
-            Button { model.togglePlay() } label: {
-                ZStack {
-                    Circle().fill(.ultraThinMaterial).frame(width: 54, height: 54)
-                    if model.isReady {
+            if model.isReady {
+                Button { model.togglePlay() } label: {
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial).frame(width: 54, height: 54)
                         Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title3.weight(.bold))
                             .foregroundStyle(.white)
-                    } else {
-                        ProgressView().tint(.white)
                     }
                 }
+                .buttonStyle(.plain)
+            } else {
+                VStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text("正在加载片源…")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
-            .buttonStyle(.plain)
             Spacer()
             VStack(spacing: 2) {
                 Slider(
@@ -849,24 +975,31 @@ struct PlayerScreen: View {
             }
             .buttonStyle(.plain)
 
-            Button {
-                model.togglePlay()
-                scheduleHide()
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(.ultraThinMaterial)
-                        .frame(width: 72, height: 72)
-                    if model.isReady {
+            if model.isReady {
+                Button {
+                    model.togglePlay()
+                    scheduleHide()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .frame(width: 72, height: 72)
                         Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 28, weight: .bold))
                             .foregroundStyle(.white)
-                    } else {
-                        ProgressView().tint(.white)
                     }
                 }
+                .buttonStyle(.plain)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text("正在连接片源…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
             }
-            .buttonStyle(.plain)
 
             Button {
                 model.skip(10)

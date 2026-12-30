@@ -292,7 +292,7 @@ struct SettingsView: View {
             }
             VStack(alignment: .leading, spacing: 5) {
                 Text("更新日志").font(.caption.weight(.semibold))
-                Text("V0.0.9 主页轮播与继续播放 / 详情页竖版海报毛玻璃背景与精简信息 / 播放器增强（±10s、画面比例、锁屏控制、续播）/ 女优筛选与系列 / 性能优化")
+                Text("V0.0.9 缓存秒开 / 流式播放器 / 详情页跟随封面模式与毛玻璃背景 / 灯箱缩放与上滑退出 / 后台模糊保护 / 主页轮播与继续播放")
                     .font(.caption2).foregroundStyle(.secondary)
                 Text("V0.0.8 自定义播放器 / 截图双 Tab 与单图灯箱 / Face ID / 演员入口修复 / 卡片磨砂")
                     .font(.caption2).foregroundStyle(.secondary)

@@ -27,11 +27,29 @@ enum CoverSide {
     case landscape
 }
 
+/// 探测用：不跟随 302（公网网关未登录会 302 到登录页，跟随会多做一次页面请求且拖慢探测）
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 final class APIClient {
     static let shared = APIClient()
 
     let defaultLAN = "http://192.168.31.49:8730"
     private let cfg = URLSessionConfiguration.default
+    private let probeDelegate = NoRedirectDelegate()
+    private lazy var probeSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpShouldSetCookies = false
+        c.urlCache = nil
+        c.timeoutIntervalForRequest = 12
+        return URLSession(configuration: c, delegate: self.probeDelegate, delegateQueue: nil)
+    }()
     private var activeBase: URL
     private var isResolving = false
 
@@ -105,6 +123,12 @@ final class APIClient {
         if let u = URL(string: Self.normalize(raw)) { activeBase = u }
     }
 
+    private func lanURL() -> URL { URL(string: Self.normalize(defaultLAN))! }
+    private func wanURL() -> URL? {
+        guard !wanAddress.isEmpty else { return nil }
+        return URL(string: Self.normalize(wanAddress))
+    }
+
     @discardableResult
     func resolve(force: Bool = false) async -> URL {
         if isResolving && !force { return activeBase }
@@ -112,57 +136,53 @@ final class APIClient {
         defer { isResolving = false }
 
         let m = mode
-        var candidates: [URL] = []
+        func probeLAN() async -> Bool {
+            await probe(lanURL(), timeout: 1.6, attempts: 1)
+        }
+        func probeWAN(_ u: URL) async -> Bool {
+            await probe(u, timeout: 5.0, attempts: 2)
+        }
+
+        var chosen: URL?
+        var didFallback = false
         switch m {
         case .lan:
-            candidates = [URL(string: Self.normalize(defaultLAN))!]
+            if await probeLAN() { chosen = lanURL() }
         case .wan:
-            if let u = URL(string: Self.normalize(wanAddress)), !wanAddress.isEmpty { candidates = [u] }
+            if let w = wanURL(), await probeWAN(w) { chosen = w }
         case .custom:
-            if let u = URL(string: Self.normalize(customAddress)), !customAddress.isEmpty { candidates = [u] }
+            if !customAddress.isEmpty, let c = URL(string: Self.normalize(customAddress)), await probeWAN(c) {
+                chosen = c
+            }
         case .auto:
-            candidates.append(URL(string: Self.normalize(defaultLAN))!)
-            if !wanAddress.isEmpty, let u = URL(string: Self.normalize(wanAddress)) { candidates.append(u) }
-        }
-        if candidates.isEmpty { candidates = [URL(string: Self.normalize(defaultLAN))!] }
-
-        // 单候选（局域网 / 公网 / 自定义）先探测；失败则回退到自动候选（局域网 + 公网），
-        // 避免某个旧隧道/旧自定义地址失效后 App 一直卡在 404
-        var didFallback = false
-        if candidates.count == 1 {
-            let only = candidates[0]
-            if await probe(only) {
-                activeBase = only
-                lastGoodBase = only.absoluteString
-                return activeBase
-            }
-            var auto: [URL] = [URL(string: Self.normalize(defaultLAN))!]
-            if !wanAddress.isEmpty, let u = URL(string: Self.normalize(wanAddress)) { auto.append(u) }
-            for u in auto where u.absoluteString != only.absoluteString {
-                candidates.append(u)
-            }
-            didFallback = candidates.count > 1
+            if await probeLAN() { chosen = lanURL() }
+            else if let w = wanURL(), await probeWAN(w) { chosen = w }
         }
 
-        // 并发探测，保持候选顺序（局域网优先）
-        let results = await withTaskGroup(of: (Int, Bool).self) { group -> [(Int, Bool)] in
-            for (i, u) in candidates.enumerated() {
-                group.addTask { (i, await self.probe(u)) }
+        // 指定入口不可用时回退到自动候选（局域网 → 公网），并自愈恢复自动模式
+        if chosen == nil && m != .auto {
+            didFallback = true
+            if await probeLAN() {
+                chosen = lanURL()
+            } else if let w = wanURL(), w.absoluteString != lanURL().absoluteString, await probeWAN(w) {
+                chosen = w
             }
-            var out: [(Int, Bool)] = []
-            for await r in group { out.append(r) }
-            return out.sorted { $0.0 < $1.0 }
         }
-        if let first = results.first(where: { $0.1 }), let u = candidates[safe: first.0] {
-            activeBase = u
-            lastGoodBase = u.absoluteString
-            // 旧的自定义/隧道地址失效后自动回退成功：恢复为自动模式，避免每次启动都等超时
+
+        if let c = chosen {
+            activeBase = c
+            lastGoodBase = c.absoluteString
             if didFallback && m != .auto {
                 UserDefaults.standard.set(EndpointMode.auto.rawValue, forKey: "pw.endpoint.mode")
             }
             return activeBase
         }
-        activeBase = candidates[0]
+        // 全部不可达：保留上次成功地址，后台刷新失败由首页提示条告知并提供重试
+        if !lastGoodBase.isEmpty, let lg = URL(string: Self.normalize(lastGoodBase)) {
+            activeBase = lg
+        } else if m == .auto {
+            activeBase = lanURL()
+        }
         return activeBase
     }
 
@@ -183,20 +203,26 @@ final class APIClient {
         return true
     }
 
-    func probe(_ url: URL, timeout: TimeInterval = 1.0) async -> Bool {
+    func probe(_ url: URL, timeout: TimeInterval = 4.0, attempts: Int = 2) async -> Bool {
         let u = url.appendingPathComponent("wall-data/manifest.json")
-        var req = URLRequest(url: u)
-        req.timeoutInterval = timeout
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        do {
-            let (_, resp) = try await session.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            // 401/302/403 = 服务在线但需要口令登录/存在网关，算探测成功
-            return code == 200 || code == 302 || code == 401 || code == 403
-        } catch {
-            return false
+        for attempt in 0..<max(1, attempts) {
+            var req = URLRequest(url: u)
+            req.timeoutInterval = timeout
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            if let (_, resp) = try? await probeSession.data(for: req) {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                // 200/3xx/401/403 都说明服务在线（302=公网口令网关，不跟随重定向）
+                if code == 200 || code == 301 || code == 302 || code == 307 || code == 308 || code == 401 || code == 403 {
+                    return true
+                }
+            }
+            if attempt + 1 < attempts {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
         }
+        return false
     }
+
 
     // MARK: - 通用请求（401 自动重登并重试一次）
 
