@@ -83,6 +83,7 @@ final class WallStore: ObservableObject {
     @Published var errorMessage: String?
 
     private var haystack: [String] = []
+    private var titleLower: [String] = []
     private var cacheDir: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let d = base.appendingPathComponent("pw_wall", isDirectory: true)
@@ -314,6 +315,10 @@ final class WallStore: ObservableObject {
     func filtered(_ f: WallFilters) -> [Work] {
         let qs = f.query.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased().split(separator: " ").map(String.init)
+        let actorNameLower: String = {
+            guard let ai = f.actor, let a = actors[safe: ai] else { return "" }
+            return a.n.lowercased()
+        }()
         var out: [Work] = []
         out.reserveCapacity(works.count)
         for i in works.indices {
@@ -324,7 +329,12 @@ final class WallStore: ObservableObject {
                 for q in qs where !h.contains(q) { hit = false; break }
                 if !hit { continue }
             }
-            if let a = f.actor, !w.a.contains(a) { continue }
+            if let a = f.actor {
+                if !w.a.contains(a) {
+                    // 数据侧有约 300 位演员（count>0）未把索引写入作品 a 数组，回退按标题中的演员名匹配
+                    if actorNameLower.isEmpty || !(titleLower[safe: i]?.contains(actorNameLower) ?? false) { continue }
+                }
+            }
             if !f.year.isEmpty && !w.d.hasPrefix(f.year) { continue }
             if !f.res.isEmpty && w.r != f.res { continue }
             if f.ver != 0 && (w.vf & f.ver) == 0 { continue }

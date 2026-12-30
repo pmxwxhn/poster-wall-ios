@@ -10,7 +10,7 @@ struct DetailView: View {
     @State private var showPlaylist = false
     @State private var showFullPlayer = false
     @State private var showTrailer = false
-    @State private var showViewer = false
+    @State private var viewer: ViewerPayload?
     @State private var trailerURL: URL?
     @State private var copied = false
     @State private var detailReady = false
@@ -23,9 +23,6 @@ struct DetailView: View {
     @State private var shots = ShotSet()
     @State private var shotsLoading = false
     @State private var shotTab = 0
-    @State private var viewerImages: [UIImage] = []
-    @State private var viewerIndex = 0
-    @State private var viewerTitle = ""
 
     private var detail: WorkDetail? { store.detail[work.k] }
     private var tier: CoverTier { WallPrefs.shared.tier }
@@ -76,8 +73,8 @@ struct DetailView: View {
         .sheet(isPresented: $showPlaylist) {
             PlaylistSheet(targetCode: work.k).environmentObject(store)
         }
-        .fullScreenCover(isPresented: $showViewer) {
-            ShotViewer(images: viewerImages, title: viewerTitle, startIndex: viewerIndex)
+        .fullScreenCover(item: $viewer) { payload in
+            ShotViewer(images: payload.images, title: payload.title, startIndex: payload.startIndex)
         }
         .fullScreenCover(isPresented: $showFullPlayer) {
             PlayerScreen(
@@ -125,7 +122,8 @@ struct DetailView: View {
                 onClose: {
                     inlinePlaying = false
                     player.pause()
-                }
+                },
+                onRetry: { playSource(currentSource) }
             )
         } else {
             coverBackdrop
@@ -421,10 +419,13 @@ struct DetailView: View {
     }
 
     private func openViewer(_ idx: Int) {
-        viewerImages = currentShotImages
-        viewerIndex = idx
-        viewerTitle = "\(work.k) · \(shotTab == 0 ? "影片截图" : "官方截图")"
-        showViewer = true
+        let imgs = currentShotImages
+        guard !imgs.isEmpty else { return }
+        viewer = ViewerPayload(
+            images: imgs,
+            title: "\(work.k) · \(shotTab == 0 ? "影片截图" : "官方截图")",
+            startIndex: min(max(0, idx), imgs.count - 1)
+        )
     }
 
     // MARK: - 资源版本
@@ -564,4 +565,12 @@ struct DetailView: View {
             }
         }
     }
+}
+
+/// 灯箱数据载荷：用 item 方式弹出，避免 isPresented 与图片数组状态更新竞态导致空图
+struct ViewerPayload: Identifiable {
+    let id = UUID()
+    let images: [UIImage]
+    let title: String
+    let startIndex: Int
 }

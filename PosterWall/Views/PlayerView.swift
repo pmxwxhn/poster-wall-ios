@@ -35,25 +35,49 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
         return comps.url
     }
 
+    /// 从 Content-Range 解析资源总长度：bytes 0-1/9329158415 → 9329158415
+    private static func totalLength(from http: HTTPURLResponse, fallback: Int64) -> Int64 {
+        if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+           let slash = cr.lastIndex(of: "/") {
+            let tail = cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)
+            if let n = Int64(tail), n > 0 { return n }
+        }
+        if http.statusCode == 200 && http.expectedContentLength > 0 { return http.expectedContentLength }
+        return fallback > 0 ? fallback : http.expectedContentLength
+    }
+
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
         guard let orig = originalURL(from: loadingRequest.request.url) else { return false }
         var req = URLRequest(url: orig)
         req.httpMethod = "GET"
-        if let range = loadingRequest.request.value(forHTTPHeaderField: "Range") {
-            req.setValue(range, forHTTPHeaderField: "Range")
-        } else if let dr = loadingRequest.dataRequest {
-            let start = dr.requestedOffset
+        req.timeoutInterval = 30
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+
+        // 以 dataRequest 的区间为准（AVPlayer 首帧通常请求 bytes=0-1 探测）
+        var wantStart: Int64 = 0
+        var wantLen: Int64 = -1
+        if let dr = loadingRequest.dataRequest {
+            wantStart = dr.requestedOffset
             if dr.requestsAllDataToEndOfResource {
-                req.setValue("bytes=\(start)-", forHTTPHeaderField: "Range")
+                wantLen = -1
             } else if dr.requestedLength > 0 {
-                req.setValue("bytes=\(start)-\(start + Int64(dr.requestedLength) - 1)", forHTTPHeaderField: "Range")
+                wantLen = Int64(dr.requestedLength)
             }
         }
+        if let range = loadingRequest.request.value(forHTTPHeaderField: "Range"), wantLen < 0, wantStart == 0 {
+            req.setValue(range, forHTTPHeaderField: "Range")
+        } else if wantLen > 0 {
+            req.setValue("bytes=\(wantStart)-\(wantStart + wantLen - 1)", forHTTPHeaderField: "Range")
+        } else if wantStart > 0 {
+            req.setValue("bytes=\(wantStart)-", forHTTPHeaderField: "Range")
+        }
+
         let key = ObjectIdentifier(loadingRequest)
         let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             self?.lock.lock()
             self?.tasks.removeValue(forKey: key)
             self?.lock.unlock()
+            if loadingRequest.isCancelled { return }
             if let error = error {
                 loadingRequest.finishLoading(with: error)
                 return
@@ -62,13 +86,31 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
                 loadingRequest.finishLoading(with: NSError(domain: "PosterWall", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效响应"]))
                 return
             }
-            if let info = loadingRequest.contentInformationRequest {
-                info.isByteRangeAccessSupported = true
-                if http.expectedContentLength > 0 { info.contentLength = http.expectedContentLength }
-                let mime = http.mimeType ?? "video/mp4"
-                info.contentType = UTType(mimeType: mime)?.identifier ?? "public.mpeg-4"
+            let mime = (http.mimeType ?? "").lowercased()
+            if !(200..<300).contains(http.statusCode) || mime.contains("html") || mime.contains("json") {
+                let msg = http.statusCode == 401 ? "需要登录公网访问口令" : "服务器返回错误（HTTP \(http.statusCode)）"
+                loadingRequest.finishLoading(with: NSError(domain: "PosterWall", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg]))
+                return
             }
-            if let d = data { loadingRequest.dataRequest?.respond(with: d) }
+            if let info = loadingRequest.contentInformationRequest {
+                let total = StreamResourceLoader.totalLength(from: http, fallback: wantLen > 0 && http.statusCode == 206 ? -1 : http.expectedContentLength)
+                info.isByteRangeAccessSupported = true
+                if total > 0 { info.contentLength = total }
+                let fixedMime = mime.isEmpty ? "video/mp4" : mime
+                info.contentType = UTType(mimeType: fixedMime)?.identifier ?? "public.mpeg-4"
+            }
+            if let dr = loadingRequest.dataRequest, let d = data {
+                var payload = d
+                // 服务端忽略 Range 返回 200 时，自行切出所需区间
+                if http.statusCode == 200 && wantStart > 0 {
+                    let startIdx = Int(min(wantStart, Int64(d.count)))
+                    payload = d.subdata(in: startIdx..<d.count)
+                }
+                if wantLen > 0 && payload.count > Int(wantLen) {
+                    payload = payload.prefix(Int(wantLen))
+                }
+                dr.respond(with: payload)
+            }
             loadingRequest.finishLoading()
         }
         lock.lock()
@@ -144,19 +186,35 @@ final class PlayerModel: ObservableObject {
         if let e = endObs { NotificationCenter.default.removeObserver(e) }
     }
 
+    private var originalURL: URL?
+    private var usingProxy = false
+    private var proxyFallbackTried = false
+
     func load(_ url: URL) {
+        originalURL = url
+        proxyFallbackTried = false
+        startLoad(url, proxy: true)
+    }
+
+    private func startLoad(_ url: URL, proxy: Bool) {
         errorText = ""
         isReady = false
         currentTime = 0
         duration = 0
         cleanup()
+        usingProxy = proxy
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        let loader = StreamResourceLoader()
-        self.loader = loader
-        let proxied = StreamResourceLoader.proxiedURL(url) ?? url
-        let asset = AVURLAsset(url: proxied)
-        asset.resourceLoader.setDelegate(loader, queue: .main)
+        let asset: AVURLAsset
+        if proxy, let proxied = StreamResourceLoader.proxiedURL(url) {
+            let loader = StreamResourceLoader()
+            self.loader = loader
+            asset = AVURLAsset(url: proxied)
+            asset.resourceLoader.setDelegate(loader, queue: .main)
+        } else {
+            self.loader = nil
+            asset = AVURLAsset(url: url)
+        }
         let item = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: item)
 
@@ -172,7 +230,18 @@ final class PlayerModel: ObservableObject {
                     self.player.playImmediately(atRate: self.rate)
                     self.isPlaying = true
                 case .failed:
-                    self.errorText = item.error?.localizedDescription ?? "无法播放该资源"
+                    // 代理模式失败时自动回退直连地址一次（局域网直连无需 Cookie）
+                    if self.usingProxy, !self.proxyFallbackTried, let orig = self.originalURL {
+                        self.proxyFallbackTried = true
+                        self.startLoad(orig, proxy: false)
+                        return
+                    }
+                    let err = item.error as NSError?
+                    var msg = item.error?.localizedDescription ?? "无法播放该资源"
+                    if let e = err, let underlying = e.userInfo[NSUnderlyingErrorKey] as? NSError {
+                        msg += "（\(underlying.localizedDescription)）"
+                    }
+                    self.errorText = msg
                 default:
                     break
                 }
@@ -288,6 +357,7 @@ struct InlinePlayerView: View {
     @ObservedObject var model: PlayerModel
     let onToggleFullscreen: () -> Void
     let onClose: () -> Void
+    var onRetry: (() -> Void)? = nil
 
     @State private var dragging = false
     @State private var dragValue: Double = 0
@@ -296,8 +366,11 @@ struct InlinePlayerView: View {
         ZStack {
             Color.black
             VideoLayerView(player: model.player)
-            if !model.errorText.isEmpty { errorOverlay }
-            controls
+            if model.errorText.isEmpty {
+                controls
+            } else {
+                errorOverlay
+            }
         }
         .frame(height: 280)
         .clipped()
@@ -313,15 +386,32 @@ struct InlinePlayerView: View {
     }
 
     private var errorOverlay: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text("播放失败").font(.caption.weight(.semibold)).foregroundStyle(.white)
-            Text(model.errorText)
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.75))
-                .multilineTextAlignment(.center)
-                .lineLimit(3)
-                .padding(.horizontal, 24)
+        ZStack {
+            Color.black.opacity(0.72)
+            VStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text("播放失败").font(.caption.weight(.semibold)).foregroundStyle(.white)
+                Text(model.errorText)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.8))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .padding(.horizontal, 24)
+                HStack(spacing: 10) {
+                    if let retry = onRetry {
+                        Button("重试") { model.errorText = ""; retry() }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .background(.pink, in: Capsule())
+                    }
+                    Button("关闭") { onClose() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 6)
+                        .background(.white.opacity(0.18), in: Capsule())
+                }
+            }
         }
     }
 
@@ -452,7 +542,7 @@ struct PlayerScreen: View {
 
             gestureLayer
 
-            if showControls { controlsView }
+            if showControls && model.errorText.isEmpty { controlsView }
             if !model.errorText.isEmpty { errorView }
             if !hudText.isEmpty { hudView }
         }

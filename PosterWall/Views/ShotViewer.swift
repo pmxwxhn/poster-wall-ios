@@ -17,14 +17,21 @@ struct ShotViewer: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            TabView(selection: $index) {
-                ForEach(Array(images.enumerated()), id: \.offset) { idx, img in
-                    ZoomableImage(image: img)
-                        .tag(idx)
+            if images.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
+                    Text("图片加载失败").font(.subheadline).foregroundStyle(.secondary)
                 }
+            } else {
+                TabView(selection: $index) {
+                    ForEach(Array(images.enumerated()), id: \.offset) { idx, img in
+                        ZoomableImage(image: img)
+                            .tag(idx)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea()
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .ignoresSafeArea()
             topBar
         }
         .preferredColorScheme(.dark)
