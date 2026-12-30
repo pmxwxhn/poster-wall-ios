@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - 容错解码：NAS 静态数据存在 null / 数字与字符串混用，统一兜底，避免整份 JSON 解码失败
 
-struct Manifest: Decodable {
+struct Manifest: Codable {
     let v: Int
     let built: String
     let works: Int
@@ -30,7 +30,7 @@ struct Manifest: Decodable {
 struct IndexResponse: Decodable { let works: [Work] }
 struct ActorsResponse: Decodable { let actors: [Actor] }
 
-struct Work: Decodable, Identifiable, Hashable {
+struct Work: Codable, Identifiable, Hashable {
     let k: String
     let t: String
     let s: Double
@@ -81,12 +81,12 @@ struct Work: Decodable, Identifiable, Hashable {
         adt = (try? c.decode(String.self, forKey: .adt)) ?? ""
         th = (try? c.decode(Int.self, forKey: .th)) ?? 0
         sb = (try? c.decode(Int.self, forKey: .sb)) ?? 0
-        c = (try? c.decode(String.self, forKey: .c)) ?? ""
+        self.c = (try? c.decode(String.self, forKey: .c)) ?? ""
         big = (try? c.decode(Int.self, forKey: .big)) ?? 0
     }
 }
 
-struct Actor: Decodable, Identifiable, Hashable {
+struct Actor: Codable, Identifiable, Hashable {
     let n: String
     let c: Int
     let s: Double
@@ -113,7 +113,7 @@ struct Actor: Decodable, Identifiable, Hashable {
     }
 }
 
-struct CoverMeta: Decodable {
+struct CoverMeta: Codable {
     let u: String
     let q: String
     let t: String
@@ -146,7 +146,7 @@ struct CoverMeta: Decodable {
     }
 }
 
-struct CoverEntry: Decodable {
+struct CoverEntry: Codable {
     let p: CoverMeta?
     let l: CoverMeta?
 }
@@ -154,7 +154,7 @@ struct CoverEntry: Decodable {
 typealias CoversMap = [String: CoverEntry]
 
 // detail.json 的 vs 行是不定长数组，逐项转字符串
-struct VersionRow: Decodable {
+struct VersionRow: Codable {
     let cells: [String]
     var model: String { cells.count > 0 ? cells[0] : "" }
     var res: String { cells.count > 1 ? cells[1] : "" }
@@ -179,7 +179,7 @@ struct VersionRow: Decodable {
     }
 }
 
-struct WorkDetail: Decodable {
+struct WorkDetail: Codable {
     let o: String
     let p: String
     let rt: String

@@ -236,7 +236,7 @@ final class WallStore: ObservableObject {
     private func buildHaystack() {
         let names = actors.map { $0.n }
         haystack = works.map { w in
-            let an = w.a.compactMap { names[safe: $0]?.n }.joined(separator: " ")
+            let an = w.a.compactMap { names[safe: $0] }.joined(separator: " ")
             return "\(w.k) \(w.t) \(w.m) \(an) \(w.g)".lowercased()
         }
     }
