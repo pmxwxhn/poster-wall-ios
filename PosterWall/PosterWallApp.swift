@@ -85,9 +85,8 @@ struct PosterWallApp: App {
 
         // 快速路径：有上次成功的通道且本地有缓存 → 直接进主页展示缓存，网络刷新放后台
         if !api.lastGoodBase.isEmpty, store.loadCached() {
-            api.customAddress = api.lastGoodBase
-            api.mode = .custom
-            await api.resolve(force: true)
+            // 仅临时使用上次成功地址展示缓存，不改写用户选择的入口模式；后台 refresh 时会重新探测
+            api.setStartupBase(api.lastGoodBase)
             phase = .ready
             Task { await store.load(force: false) }
             return
@@ -142,8 +141,8 @@ struct PosterWallApp: App {
         }
 
         connectedAddress = chosen.address
-        api.customAddress = chosen.address
-        api.mode = .custom
+        api.setStartupBase(chosen.address)
+        // 按用户当前模式（默认自动：局域网优先、公网兜底）正式解析入口，不再强制写死自定义地址
         await api.resolve(force: true)
 
         // 已保存凭据则自动登录，直接进入主页面

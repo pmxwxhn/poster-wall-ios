@@ -75,6 +75,17 @@ final class APIClient {
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 120
         activeBase = URL(string: Self.normalize("http://192.168.31.49:8730"))!
+        // 一次性迁移：旧版本引导流程会把模式强制写成 custom，导致旧地址失效后一直 404
+        if !UserDefaults.standard.bool(forKey: "pw.migrated.endpoint.v1") {
+            if EndpointMode(rawValue: UserDefaults.standard.string(forKey: "pw.endpoint.mode") ?? "") == .custom {
+                UserDefaults.standard.set(EndpointMode.auto.rawValue, forKey: "pw.endpoint.mode")
+            }
+            UserDefaults.standard.set(true, forKey: "pw.migrated.endpoint.v1")
+        }
+        if let saved = UserDefaults.standard.string(forKey: "pw.last_good_base"), !saved.isEmpty,
+           let u = URL(string: Self.normalize(saved)) {
+            activeBase = u
+        }
     }
 
     static func normalize(_ raw: String) -> String {
@@ -88,6 +99,11 @@ final class APIClient {
     var session: URLSession { URLSession(configuration: cfg) }
 
     // MARK: - 入口探测
+
+    /// 启动快速路径用：临时指定当前 base，不持久化、不改写用户选择的入口模式
+    func setStartupBase(_ raw: String) {
+        if let u = URL(string: Self.normalize(raw)) { activeBase = u }
+    }
 
     @discardableResult
     func resolve(force: Bool = false) async -> URL {
@@ -110,10 +126,24 @@ final class APIClient {
         }
         if candidates.isEmpty { candidates = [URL(string: Self.normalize(defaultLAN))!] }
 
+        // 单候选（局域网 / 公网 / 自定义）先探测；失败则回退到自动候选（局域网 + 公网），
+        // 避免某个旧隧道/旧自定义地址失效后 App 一直卡在 404
+        var didFallback = false
         if candidates.count == 1 {
-            activeBase = candidates[0]
-            return activeBase
+            let only = candidates[0]
+            if await probe(only) {
+                activeBase = only
+                lastGoodBase = only.absoluteString
+                return activeBase
+            }
+            var auto: [URL] = [URL(string: Self.normalize(defaultLAN))!]
+            if !wanAddress.isEmpty, let u = URL(string: Self.normalize(wanAddress)) { auto.append(u) }
+            for u in auto where u.absoluteString != only.absoluteString {
+                candidates.append(u)
+            }
+            didFallback = candidates.count > 1
         }
+
         // 并发探测，保持候选顺序（局域网优先）
         let results = await withTaskGroup(of: (Int, Bool).self) { group -> [(Int, Bool)] in
             for (i, u) in candidates.enumerated() {
@@ -126,10 +156,31 @@ final class APIClient {
         if let first = results.first(where: { $0.1 }), let u = candidates[safe: first.0] {
             activeBase = u
             lastGoodBase = u.absoluteString
-        } else {
-            activeBase = candidates[0]
+            // 旧的自定义/隧道地址失效后自动回退成功：恢复为自动模式，避免每次启动都等超时
+            if didFallback && m != .auto {
+                UserDefaults.standard.set(EndpointMode.auto.rawValue, forKey: "pw.endpoint.mode")
+            }
+            return activeBase
         }
+        activeBase = candidates[0]
         return activeBase
+    }
+
+    /// 公网口令网关登录：设置 jw_pub Cookie。局域网无此路由时会静默失败，不影响使用
+    func gatewayLogin(_ username: String, _ password: String) async -> Bool {
+        guard let u = absolute("/api/access/login") else { return false }
+        var req = URLRequest(url: u)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 8
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["username": username, "password": password, "code": password]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        req.httpBody = data
+        guard let (respData, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return false }
+        if let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+           let ok = obj["ok"] as? Bool { return ok }
+        return true
     }
 
     func probe(_ url: URL, timeout: TimeInterval = 1.0) async -> Bool {
@@ -140,7 +191,7 @@ final class APIClient {
         do {
             let (_, resp) = try await session.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            // 401/302/403 = 服务在线但需要口令登录，算探测成功
+            // 401/302/403 = 服务在线但需要口令登录/存在网关，算探测成功
             return code == 200 || code == 302 || code == 401 || code == 403
         } catch {
             return false
@@ -179,7 +230,11 @@ final class APIClient {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, resp) = try await session.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let http = resp as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        let head = String(data: data.prefix(400), encoding: .utf8)?.lowercased() ?? ""
+        let looksHTML = (http?.mimeType?.contains("html") ?? false) || head.contains("<html")
+
         if code == 401 {
             if retryAuth, !savedUsername.isEmpty, !savedPassword.isEmpty {
                 if try await login(savedUsername, savedPassword) {
@@ -188,14 +243,26 @@ final class APIClient {
             }
             throw APIError.needAuth
         }
+        // 公网网关会把未验证请求重定向到 /access.html（200 HTML）或返回 401 NEED_AUTH
+        if looksHTML && retryAuth && !savedUsername.isEmpty && !savedPassword.isEmpty {
+            if await gatewayLogin(savedUsername, savedPassword) {
+                return try await request(path, method: method, body: body, cache: cache, retryAuth: false)
+            }
+        }
         guard (200..<300).contains(code) else {
             let msg = String(data: data, encoding: .utf8) ?? ""
-            throw APIError.http(code, msg.isEmpty ? "请求失败" : String(msg.prefix(160)))
+            let clean = msg.replacingOccurrences(of: "\n", with: " ")
+            throw APIError.http(code, clean.isEmpty ? "请求失败" : String(clean.prefix(160)))
+        }
+        if looksHTML {
+            throw APIError.http(code, "返回了登录页，公网访问口令未通过，请在右上角账号处重新登录")
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
 
     func login(_ username: String, _ password: String) async throws -> Bool {
+        // 公网入口先过口令网关（/api/access/login → jw_pub Cookie），局域网无此路由会静默跳过
+        _ = await gatewayLogin(username, password)
         let ok: OKResponse = try await request("/api/wall/login", method: "POST",
             body: ["username": username, "password": password], retryAuth: false)
         return ok.ok
