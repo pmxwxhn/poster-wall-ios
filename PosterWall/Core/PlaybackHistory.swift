@@ -50,6 +50,22 @@ final class PlaybackHistory: ObservableObject {
         }
     }
 
+    /// 打开详情即记入最近观看（保留原进度并置顶），保证「继续观看」有内容
+    func touch(code: String, title: String) {
+        guard !code.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        if let idx = items.firstIndex(where: { $0.code == code }) {
+            var rec = items.remove(at: idx)
+            rec.title = title
+            rec.updatedAt = now
+            items.insert(rec, at: 0)
+        } else {
+            items.insert(PlaybackRecord(code: code, title: title, progress: 0, duration: 0, sourceIndex: 0, updatedAt: now), at: 0)
+            if items.count > 30 { items.removeLast(items.count - 30) }
+        }
+        persist()
+    }
+
     func record(for code: String) -> PlaybackRecord? {
         items.first { $0.code == code }
     }

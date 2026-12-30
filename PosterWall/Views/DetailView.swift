@@ -1,21 +1,19 @@
 import SwiftUI
 import UIKit
 
-/// 影片详情：竖版高清海报背景（毛玻璃虚化）+ 关键信息；播放入口在海报上，点击内嵌小窗播放
+/// 影片详情：高清封面毛玻璃虚化背景 + 关键信息；海报点击内嵌小窗播放
 struct DetailView: View {
     @EnvironmentObject var store: WallStore
     let work: Work
 
     @State private var showPlaylist = false
     @State private var showFullPlayer = false
-    @State private var showTrailer = false
     @State private var viewer: ViewerPayload?
-    @State private var trailerURL: URL?
     @State private var copied = false
     @State private var detailReady = false
 
     @StateObject private var player = PlayerModel()
-    @StateObject private var trailerModel = PlayerModel()
+    @StateObject private var inlineSubs = SubtitleStore()
     @State private var inlinePlaying = false
     @State private var currentSource = 0
     @ObservedObject private var history = PlaybackHistory.shared
@@ -25,6 +23,12 @@ struct DetailView: View {
     @State private var shotsLoading = false
     @State private var shotTab = 0
     @State private var synopsisExpanded = false
+
+    // 推荐区块
+    @State private var actorRecs: [Work] = []
+    @State private var actorRecsTotal = 0
+    @State private var seriesRecs: [Work] = []
+    @State private var seriesRecsTotal = 0
 
     private var detail: WorkDetail? { store.detail[work.k] }
 
@@ -58,6 +62,12 @@ struct DetailView: View {
         history.record(for: work.k)
     }
 
+    private var primaryActorIndex: Int? {
+        if let i = work.a.first { return i }
+        if let n = cast.first { return store.actorIndex(named: n) }
+        return nil
+    }
+
     var body: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
@@ -65,12 +75,13 @@ struct DetailView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     mediaBlock(width: max(0, w - 32))
                     titleBlock
-                    actionRow
                     keyInfoCard
                     genresBlock
                     synopsisBlock
                     castBlock
                     shotsBlock
+                    actorRecsSection
+                    seriesRecsSection
                 }
                 .frame(width: w, alignment: .leading)
                 .padding(.top, 8)
@@ -84,10 +95,14 @@ struct DetailView: View {
         .navigationTitle(work.k)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { store.toggleFav(work.k) } label: {
                     Image(systemName: store.fav.contains(work.k) ? "heart.fill" : "heart")
                         .foregroundStyle(store.fav.contains(work.k) ? .pink : .primary)
+                }
+                Button { showPlaylist = true } label: {
+                    Image(systemName: "plus")
+                        .fontWeight(.semibold)
                 }
             }
         }
@@ -111,19 +126,15 @@ struct DetailView: View {
         .onChange(of: showFullPlayer) { _, open in
             if !open { persistProgress(force: true) }
         }
-        .fullScreenCover(isPresented: $showTrailer) {
-            PlayerScreen(
-                model: trailerModel,
-                title: "\(work.k) 预告",
-                sources: [],
-                currentSource: .constant(0),
-                onSwitch: { _ in },
-                onClose: { showTrailer = false; trailerModel.pause() }
-            )
-        }
         .task(id: work.k) {
+            PlaybackHistory.shared.touch(code: work.k, title: work.title)
+            actorRecs = []
+            seriesRecs = []
+            actorRecsTotal = 0
+            seriesRecsTotal = 0
             await store.loadDetail()
             detailReady = true
+            computeRecommendations()
             await store.loadPlayMap()
             shotsLoading = true
             shots = await ShotLoader.load(detail: store.detail[work.k], code: work.k)
@@ -139,7 +150,7 @@ struct DetailView: View {
         }
     }
 
-    // MARK: - 背景：高清竖版海报 + 毛玻璃虚化
+    // MARK: - 背景：高清封面 + 毛玻璃虚化
 
     private var backgroundPoster: some View {
         ZStack {
@@ -150,7 +161,6 @@ struct DetailView: View {
                 .blur(radius: 48)
                 .scaleEffect(1.35)
                 .overlay(Color.black.opacity(0.32))
-            // 叠加毛玻璃材质，让背景呈现明显磨砂质感
             Rectangle().fill(.ultraThinMaterial).opacity(0.62)
             LinearGradient(
                 colors: [
@@ -172,6 +182,7 @@ struct DetailView: View {
         if inlinePlaying {
             InlinePlayerView(
                 model: player,
+                subtitles: inlineSubs,
                 onToggleFullscreen: {
                     persistProgress(force: true)
                     showFullPlayer = true
@@ -193,7 +204,6 @@ struct DetailView: View {
         }
     }
 
-    /// 海报宽度铺满内容区（手机屏幕宽度 - 左右 16），高度按当前模式比例自适应；完整显示不裁切
     private func posterCard(width: CGFloat) -> some View {
         let pw = max(160, width)
         let ph: CGFloat = coverSide == .portrait ? pw * 1.5 : pw / 1.484
@@ -238,7 +248,7 @@ struct DetailView: View {
         .padding(.horizontal, 16)
     }
 
-    // MARK: - 标题与评分
+    // MARK: - 标题、番号与复制
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -250,6 +260,23 @@ struct DetailView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                Text(work.k)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Button {
+                    UIPasteboard.general.string = work.k
+                    copied = true
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(4)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
             }
             HStack(spacing: 8) {
                 Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow)
@@ -273,48 +300,23 @@ struct DetailView: View {
             .foregroundStyle(color)
     }
 
-    // MARK: - 操作按钮（玻璃圆形）
+    // MARK: - 关键信息（可点击筛选）
 
-    private var actionRow: some View {
-        HStack(spacing: 10) {
-            iconAction(store.fav.contains(work.k) ? "heart.fill" : "heart",
-                       color: store.fav.contains(work.k) ? .pink : .primary) {
-                store.toggleFav(work.k)
-            }
-            iconAction("list.bullet", color: .primary) { showPlaylist = true }
-            iconAction("doc.on.doc", color: .primary) {
-                UIPasteboard.general.string = work.k
-                copied = true
-            }
-            iconAction("play.rectangle", color: .primary) { openTrailer() }
-            Spacer()
-        }
-        .padding(.horizontal, 16)
+    private struct FactItem {
+        let label: String
+        let value: String
+        let route: FilterRoute?
     }
 
-    private func iconAction(_ name: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: name)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(color)
-                .frame(width: 42, height: 42)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.8))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - 关键信息（玻璃卡片，仅展示观看所需信息）
-
-    private var factItems: [(String, String)] {
-        var out: [(String, String)] = []
-        out.append(("番号", work.k))
-        if !work.d.isEmpty { out.append(("发行日期", work.d)) }
-        if let d = detail, !d.rt.isEmpty { out.append(("时长", d.rt)) }
-        if !work.m.isEmpty { out.append(("片商", work.m)) }
-        if let d = detail, !d.dir.isEmpty { out.append(("导演", d.dir)) }
-        if let d = detail, !d.ser.isEmpty { out.append(("系列", d.ser)) }
-        if work.z > 0 { out.append(("大小", String(format: "%.1f GB", work.z))) }
+    private var factItems: [FactItem] {
+        var out: [FactItem] = []
+        out.append(FactItem(label: "番号", value: work.k, route: nil))
+        if !work.d.isEmpty { out.append(FactItem(label: "发行日期", value: work.d, route: nil)) }
+        if let d = detail, !d.rt.isEmpty { out.append(FactItem(label: "时长", value: d.rt, route: nil)) }
+        if !work.m.isEmpty { out.append(FactItem(label: "片商", value: work.m, route: FilterRoute(kind: .maker, value: work.m))) }
+        if let d = detail, !d.dir.isEmpty { out.append(FactItem(label: "导演", value: d.dir, route: FilterRoute(kind: .director, value: d.dir))) }
+        if let d = detail, !d.ser.isEmpty { out.append(FactItem(label: "系列", value: d.ser, route: FilterRoute(kind: .series, value: d.ser))) }
+        if work.z > 0 { out.append(FactItem(label: "大小", value: String(format: "%.1f GB", work.z), route: nil)) }
         return out
     }
 
@@ -328,13 +330,16 @@ struct DetailView: View {
                 spacing: 12
             ) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.0).font(.caption2).foregroundStyle(.secondary)
-                        Text(item.1)
-                            .font(.subheadline)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if let route = item.route {
+                        NavigationLink {
+                            FilterResultsView(route: route)
+                        } label: {
+                            factCell(item, clickable: true)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        factCell(item, clickable: false)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -345,7 +350,26 @@ struct DetailView: View {
         .padding(.horizontal, 16)
     }
 
-    // MARK: - 题材
+    private func factCell(_ item: FactItem, clickable: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(item.label).font(.caption2).foregroundStyle(.secondary)
+            HStack(spacing: 3) {
+                Text(item.value)
+                    .font(.subheadline.weight(clickable ? .semibold : .regular))
+                    .foregroundStyle(clickable ? Color.pink : Color.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if clickable {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.pink.opacity(0.8))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: - 题材（可点击筛选）
 
     @ViewBuilder
     private var genresBlock: some View {
@@ -355,12 +379,17 @@ struct DetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(Array(tags.enumerated()), id: \.offset) { _, t in
-                            Text(t)
-                                .font(.caption)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .overlay(Capsule().strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+                            NavigationLink {
+                                FilterResultsView(route: FilterRoute(kind: .genre, value: t))
+                            } label: {
+                                Text(t)
+                                    .font(.caption)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -405,7 +434,7 @@ struct DetailView: View {
         }
     }
 
-    // MARK: - 演员
+    // MARK: - 演员（可点击筛选）
 
     @ViewBuilder
     private var castBlock: some View {
@@ -415,12 +444,17 @@ struct DetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(Array(cast.enumerated()), id: \.offset) { _, n in
-                            Text(n)
-                                .font(.caption)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .overlay(Capsule().strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+                            NavigationLink {
+                                FilterResultsView(route: FilterRoute(kind: .actor, value: n, actorIndex: store.actorIndex(named: n)))
+                            } label: {
+                                Text(n)
+                                    .font(.caption)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -429,7 +463,7 @@ struct DetailView: View {
         }
     }
 
-    // MARK: - 预览截图（双 Tab + 单行横向滑动）
+    // MARK: - 预览截图（2×2，超出自动隐藏，点击看大图）
 
     private var shotsBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -456,23 +490,38 @@ struct DetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 10)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(currentShotImages.enumerated()), id: \.offset) { idx, img in
-                            Button {
-                                openViewer(idx)
-                            } label: {
-                                Image(uiImage: img)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 170, height: 100)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                    .clipped()
-                            }
-                            .buttonStyle(.plain)
+                let imgs = currentShotImages
+                let show = Array(imgs.prefix(4))
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                    spacing: 8
+                ) {
+                    ForEach(Array(show.enumerated()), id: \.offset) { idx, img in
+                        Button {
+                            openViewer(idx)
+                        } label: {
+                            Color.clear
+                                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                                .overlay(
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFill()
+                                )
+                                .overlay {
+                                    if idx == 3 && imgs.count > 4 {
+                                        ZStack {
+                                            Color.black.opacity(0.55)
+                                            Text("+\(imgs.count - 4)")
+                                                .font(.headline.weight(.bold))
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .clipped()
                         }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.vertical, 2)
                 }
             }
         }
@@ -510,6 +559,133 @@ struct DetailView: View {
         )
     }
 
+    // MARK: - 猜你喜欢：她主演的其他高评分影片（2×2）
+
+    @ViewBuilder
+    private var actorRecsSection: some View {
+        if actorRecsTotal > 0 && !actorRecs.isEmpty {
+            let actorName = cast.first ?? (primaryActorIndex.flatMap { store.actors[safe: $0]?.n } ?? "")
+            let route = FilterRoute(kind: .actor, value: actorName, actorIndex: primaryActorIndex)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("她主演的其他高评分影片")
+                    .font(.subheadline.weight(.semibold))
+                twoByTwoGrid(actorRecs)
+                NavigationLink {
+                    FilterResultsView(route: route)
+                } label: {
+                    HStack {
+                        Text("她主演的其他高评分影片")
+                        Text("（\(actorRecsTotal) 部）").foregroundStyle(.secondary)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.pink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+            .padding(.horizontal, 16)
+        }
+    }
+
+    // MARK: - 所属系列（2×2）
+
+    @ViewBuilder
+    private var seriesRecsSection: some View {
+        if let ser = detail?.ser, !ser.isEmpty, seriesRecsTotal > 0, !seriesRecs.isEmpty {
+            let route = FilterRoute(kind: .series, value: ser)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("所属系列")
+                    .font(.subheadline.weight(.semibold))
+                twoByTwoGrid(seriesRecs)
+                NavigationLink {
+                    FilterResultsView(route: route)
+                } label: {
+                    HStack {
+                        Text("所属系列")
+                        Text("（\(seriesRecsTotal) 部）").foregroundStyle(.secondary)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.pink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func twoByTwoGrid(_ list: [Work]) -> some View {
+        LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+            spacing: 12
+        ) {
+            ForEach(Array(list.prefix(4).enumerated()), id: \.offset) { _, w in
+                NavigationLink {
+                    DetailView(work: w)
+                } label: {
+                    WorkCardView(work: w)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: - 推荐计算
+
+    private func stableHash(_ s: String) -> UInt64 {
+        var h: UInt64 = 1469598103934665603
+        for b in s.utf8 {
+            h ^= UInt64(b)
+            h = h &* 1099511628211
+        }
+        return h
+    }
+
+    private func computeRecommendations() {
+        // 1) 当前演员的其他高评分影片：取评分最高的前 24 部，按当前影片番号做稳定伪随机排序后取 4 部
+        let ai = primaryActorIndex
+        let actorName = cast.first ?? (ai.flatMap { store.actors[safe: $0]?.n } ?? "")
+        if ai != nil || !actorName.isEmpty {
+            var f = WallFilters()
+            if let ai = ai { f.actor = ai } else { f.query = actorName }
+            f.sort = .score
+            let matched = store.filtered(f).filter { $0.k != work.k && $0.s > 0 }
+            actorRecsTotal = matched.count
+            let pool = Array(matched.prefix(24))
+            let seed = stableHash(work.k + "#" + actorName)
+            let shuffled = pool.sorted { stableHash($0.k + "|\(seed)") < stableHash($1.k + "|\(seed)") }
+            actorRecs = Array(shuffled.prefix(4))
+        }
+        // 2) 所属系列的其他影片
+        if let ser = detail?.ser, !ser.isEmpty {
+            var f = WallFilters()
+            f.series = ser
+            f.sort = .score
+            let matched = store.filtered(f).filter { $0.k != work.k }
+            seriesRecsTotal = matched.count
+            seriesRecs = Array(matched.prefix(4))
+        } else {
+            seriesRecs = []
+            seriesRecsTotal = 0
+        }
+    }
+
     // MARK: - 播放逻辑
 
     private var statusText: String {
@@ -524,6 +700,11 @@ struct DetailView: View {
         store.playSources[ShotLoader.normCode(work.k)] ?? []
     }
 
+    private func loadInlineSubtitle(_ source: PlaySource) {
+        let track = source.subs.first
+        Task { await inlineSubs.load(track) }
+    }
+
     private func startInlinePlay() {
         let sources = playList
         guard let first = sources.first else { return }
@@ -535,27 +716,31 @@ struct DetailView: View {
                 start = rec.progress
             }
         }
+        guard let srcObj = sources.first(where: { $0.id == src }),
+              let u = APIClient.shared.playbackURL(work.k, source: srcObj) else { return }
         currentSource = src
-        guard let u = APIClient.shared.streamURL(work.k, index: src) else { return }
         let code = work.k
         let title = work.title
         player.onProgress = { t, d in
             PlaybackHistory.shared.update(code: code, title: title, progress: t, duration: d, source: src)
         }
         PlaybackHistory.shared.update(code: code, title: title, progress: start, duration: lastRecord?.duration ?? 0, source: src, force: true)
+        loadInlineSubtitle(srcObj)
         player.load(u, startAt: start)
         inlinePlaying = true
     }
 
     private func playSource(_ id: Int) {
+        guard let srcObj = playList.first(where: { $0.id == id }),
+              let u = APIClient.shared.playbackURL(work.k, source: srcObj) else { return }
         currentSource = id
-        guard let u = APIClient.shared.streamURL(work.k, index: id) else { return }
         let code = work.k
         let title = work.title
         player.onProgress = { t, d in
             PlaybackHistory.shared.update(code: code, title: title, progress: t, duration: d, source: id)
         }
         PlaybackHistory.shared.update(code: code, title: title, progress: 0, duration: 0, source: id, force: true)
+        loadInlineSubtitle(srcObj)
         player.load(u, startAt: 0)
     }
 
@@ -569,18 +754,6 @@ struct DetailView: View {
             source: currentSource,
             force: force
         )
-    }
-
-    private func openTrailer() {
-        Task {
-            if let r = try? await APIClient.shared.trailer(work.k),
-               let s = r.src,
-               let u = APIClient.shared.absolute(s) {
-                trailerURL = u
-                trailerModel.load(u)
-                showTrailer = true
-            }
-        }
     }
 }
 

@@ -29,11 +29,71 @@ struct WallFilters: Equatable {
     var st: String = ""       // ok / mid / no
     var maker: String = ""
     var series: String = ""
+    var director: String = ""
+    var genre: String = ""
     var onlyFav: Bool = false
     var sort: SortMode = .votes
 
     var hasActiveFilters: Bool {
-        actor != nil || !year.isEmpty || !res.isEmpty || ver != 0 || !st.isEmpty || !maker.isEmpty || !series.isEmpty || onlyFav
+        actor != nil || !year.isEmpty || !res.isEmpty || ver != 0 || !st.isEmpty || !maker.isEmpty || !series.isEmpty || !director.isEmpty || !genre.isEmpty || onlyFav
+    }
+}
+
+struct SubtitleTrack: Codable, Hashable, Identifiable {
+    let label: String
+    let path: String
+    var id: String { path + "|" + label }
+}
+
+struct PlaySource: Codable, Identifiable, Hashable {
+    let id: Int
+    let ext: String
+    let name: String
+    let hasSub: Bool
+    let subs: [SubtitleTrack]
+
+    init(id: Int, ext: String, name: String, hasSub: Bool, subs: [SubtitleTrack] = []) {
+        self.id = id
+        self.ext = ext
+        self.name = name
+        self.hasSub = hasSub
+        self.subs = subs
+    }
+
+    enum CodingKeys: String, CodingKey { case id, ext, name, hasSub, subs }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(Int.self, forKey: .id)) ?? 0
+        ext = (try? c.decode(String.self, forKey: .ext)) ?? ""
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        subs = (try? c.decode([SubtitleTrack].self, forKey: .subs)) ?? []
+        hasSub = (try? c.decode(Bool.self, forKey: .hasSub)) ?? !subs.isEmpty
+    }
+}
+
+struct PlayResponse: Decodable {
+    let plays: [String: [PlaySourceRaw]]
+}
+
+struct PlaySourceRaw: Decodable {
+    let ext: String
+    let url: String
+    let name: String
+    let subs: [SubtitleTrack]
+
+    init(from decoder: Decoder) throws {
+        var c = try decoder.unkeyedContainer()
+        ext = (try? c.decode(String.self)) ?? ""
+        url = (try? c.decode(String.self)) ?? ""
+        name = (try? c.decode(String.self)) ?? ""
+        var tracks: [SubtitleTrack] = []
+        if !c.isAtEnd, let arr = try? c.decode([[String]].self) {
+            for row in arr where row.count >= 2 {
+                tracks.append(SubtitleTrack(label: row[0], path: row[1]))
+            }
+        }
+        subs = tracks
     }
 }
 
@@ -85,6 +145,7 @@ final class WallStore: ObservableObject {
     private var haystack: [String] = []
     private var titleLower: [String] = []
     private var byCode: [String: Work] = [:]
+    private var actorIndexMap: [String: Int] = [:]
     private var cacheDir: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let d = base.appendingPathComponent("pw_wall", isDirectory: true)
@@ -108,7 +169,7 @@ final class WallStore: ObservableObject {
     }
 
     func clearCache() {
-        for n in ["manifest.json", "index.json", "actors.json", "covers.json", "detail.json", "plays.json"] {
+        for n in ["manifest.json", "index.json", "actors.json", "covers.json", "detail.json", "plays.json", "plays_v2.json"] {
             try? FileManager.default.removeItem(at: cacheFile(n))
         }
     }
@@ -123,7 +184,7 @@ final class WallStore: ObservableObject {
         works = w
         actors = a
         covers = cachedJSON("covers.json") ?? [:]
-        playSources = cachedJSON("plays.json") ?? [:]
+        playSources = cachedJSON("plays_v2.json") ?? [:]
         buildHaystack()
         return true
     }
@@ -149,7 +210,7 @@ final class WallStore: ObservableObject {
                 works = w
                 actors = a
                 covers = cachedJSON("covers.json") ?? [:]
-                playSources = cachedJSON("plays.json") ?? [:]
+                playSources = cachedJSON("plays_v2.json") ?? [:]
                 buildHaystack()
                 loadingText = "同步账号状态…"
                 await refreshUserState()
@@ -218,7 +279,7 @@ final class WallStore: ObservableObject {
     /// 播放源（/wall-data/play.json，key 为 norm 后的番号）：用于播放器显示源名称与直接切换
     func loadPlayMap(v: Int? = nil) async {
         if !playSources.isEmpty { return }
-        if let cached: [String: [PlaySource]] = cachedJSON("plays.json"), !cached.isEmpty {
+        if let cached: [String: [PlaySource]] = cachedJSON("plays_v2.json"), !cached.isEmpty {
             playSources = cached
         }
         let ver = v ?? manifest?.v ?? 0
@@ -228,12 +289,12 @@ final class WallStore: ObservableObject {
             for (code, arr) in resp.plays {
                 var list: [PlaySource] = []
                 for (i, s) in arr.enumerated() where !s.url.isEmpty {
-                    list.append(PlaySource(id: i, ext: s.ext, name: s.name, hasSub: s.hasSub))
+                    list.append(PlaySource(id: i, ext: s.ext, name: s.name, hasSub: !s.subs.isEmpty, subs: s.subs))
                 }
                 if !list.isEmpty { out[code] = list }
             }
             playSources = out
-            if let d = try? JSONEncoder().encode(out) { saveCache("plays.json", d) }
+            if let d = try? JSONEncoder().encode(out) { saveCache("plays_v2.json", d) }
         }
     }
 
@@ -349,6 +410,8 @@ final class WallStore: ObservableObject {
             if !f.st.isEmpty && w.st != f.st { continue }
             if !f.maker.isEmpty && w.m != f.maker { continue }
             if !f.series.isEmpty && (detail[w.k]?.ser ?? "") != f.series { continue }
+            if !f.director.isEmpty && (detail[w.k]?.dir ?? "") != f.director { continue }
+            if !f.genre.isEmpty && !w.g.split(separator: "|").contains(where: { String($0) == f.genre }) { continue }
             if f.onlyFav && !fav.contains(w.k) { continue }
             out.append(w)
         }
@@ -382,6 +445,7 @@ final class WallStore: ObservableObject {
     }
 
     func workByCode(_ code: String) -> Work? { byCode[code] }
+    func actorIndex(named name: String) -> Int? { actorIndexMap[name] }
 
     /// 主页轮播：最新入库（按入库时间倒序取前 160）中评分最高的 10 部
     var carouselWorks: [Work] {

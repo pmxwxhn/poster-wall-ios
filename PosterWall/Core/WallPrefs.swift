@@ -59,4 +59,5 @@ final class WallPrefs: ObservableObject {
 /// 底部栏显示状态（下滑隐藏 / 上滑显示）
 final class ChromeState: ObservableObject {
     @Published var hideTabBar = false
+    @Published var hideTopBar = false
 }

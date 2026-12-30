@@ -169,12 +169,15 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         }
         p.status = code
         pending[id] = p
-        if let info = p.request.contentInformationRequest, let http = http {
+        let isPlaylist = mime.contains("mpegurl") || (http?.url?.pathExtension.lowercased() == "m3u8")
+        if !isPlaylist, let info = p.request.contentInformationRequest, let http = http {
             let total = Self.totalLength(from: http, wantLen: p.wantLen)
             info.isByteRangeAccessSupported = true
             if total > 0 { info.contentLength = total }
             let fixedMime = mime.isEmpty ? "video/mp4" : mime
-            info.contentType = UTType(mimeType: fixedMime)?.identifier ?? "public.mpeg-4"
+            var ct = UTType(mimeType: fixedMime)?.identifier
+            if ct == nil || fixedMime.contains("mp2t") { ct = "public.mpeg-2-transport-stream" }
+            info.contentType = ct ?? "public.mpeg-4"
         }
         lock.unlock()
         completionHandler(.allow)
@@ -382,7 +385,7 @@ final class PlayerModel: ObservableObject {
             }
         }
         timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
             queue: .main
         ) { [weak self] t in
             guard let self = self else { return }
@@ -496,6 +499,7 @@ extension PlaySource {
 
 struct InlinePlayerView: View {
     @ObservedObject var model: PlayerModel
+    @ObservedObject var subtitles: SubtitleStore
     let onToggleFullscreen: () -> Void
     let onClose: () -> Void
     var onRetry: (() -> Void)? = nil
@@ -508,6 +512,20 @@ struct InlinePlayerView: View {
             Color.black
             VideoLayerView(player: model.player)
             if model.errorText.isEmpty {
+                if let cue = subtitles.cue(at: model.currentTime), !cue.isEmpty {
+                    VStack {
+                        Spacer()
+                        Text(cue)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 5))
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 54)
+                    }
+                    .allowsHitTesting(false)
+                }
                 controls
             } else {
                 errorOverlay
@@ -573,6 +591,14 @@ struct InlinePlayerView: View {
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .background(.ultraThinMaterial, in: Capsule())
                 }
+                Button { onToggleFullscreen() } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
             }
             .padding(10)
             Spacer()
@@ -664,13 +690,17 @@ struct PlayerScreen: View {
     @State private var hudText: String = ""
     @State private var hudIcon: String = ""
     @State private var hudTask: Task<Void, Never>?
-    @State private var boostActive = false
-    @State private var boostSavedRate: Float = 1.0
+    @State private var panStartX: CGFloat = 0
+    @State private var longSeekTask: Task<Void, Never>?
+    @State private var lastNowPlayingUpdate: Double = -10
+
+    // 字幕
+    @StateObject private var subs = SubtitleStore()
+    @State private var selectedSub: SubtitleTrack?
 
     // 画中画
     @State private var pipController: AVPictureInPictureController?
-    // 画面比例 / 剩余时间 / 锁屏控制
-    @State private var fillMode = false
+    // 剩余时间 / 锁屏控制
     @State private var showRemaining = false
     @State private var remoteTokens: [Any] = []
 
@@ -679,7 +709,7 @@ struct PlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VideoLayerView(player: model.player, gravity: fillMode ? .resizeAspectFill : .resizeAspect, onLayer: { layer in
+            VideoLayerView(player: model.player, onLayer: { layer in
                 DispatchQueue.main.async {
                     if pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() {
                         let src = AVPictureInPictureController.ContentSource(playerLayer: layer)
@@ -691,7 +721,34 @@ struct PlayerScreen: View {
             })
             .ignoresSafeArea()
 
-            gestureLayer
+            PlayerGestureOverlay(
+                onSingleTap: { toggleControls() },
+                onDoubleTap: {
+                    model.togglePlay()
+                    flashHUD(model.isPlaying ? "播放" : "暂停", icon: model.isPlaying ? "play.fill" : "pause.fill", autoHide: true)
+                    scheduleHide()
+                },
+                onLongPressBegan: { isRight in startLongSeek(forward: isRight) },
+                onLongPressEnded: { stopLongSeek() },
+                onPanBegan: { x in panStartX = x; stopLongSeek() },
+                onPanChanged: { trans, size in handlePanChanged(trans, size) },
+                onPanEnded: { trans, size in handlePanEnded(trans, size) }
+            )
+
+            if let cue = subs.cue(at: model.currentTime), !cue.isEmpty, model.errorText.isEmpty {
+                VStack {
+                    Spacer()
+                    Text(cue)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 6))
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, showControls ? 96 : 44)
+                }
+                .allowsHitTesting(false)
+            }
 
             if showControls && model.errorText.isEmpty { controlsView }
             if !model.errorText.isEmpty { errorView }
@@ -706,92 +763,97 @@ struct PlayerScreen: View {
             updateNowPlaying()
             scheduleHide()
         }
+        .task(id: currentSource) {
+            let list = tracks
+            if let first = list.first {
+                selectedSub = first
+                await subs.load(first)
+            } else {
+                selectedSub = nil
+                await subs.load(nil)
+            }
+        }
         .onDisappear {
             hideTask?.cancel()
             hudTask?.cancel()
+            longSeekTask?.cancel()
             UIApplication.shared.isIdleTimerDisabled = false
             teardownRemoteCommands()
             if WallPrefs.shared.autoLandscape { PlayerOrientation.set(.portrait) }
         }
-        .onChange(of: model.currentTime) { _, _ in updateNowPlaying() }
+        .onChange(of: model.currentTime) { _, t in
+            if abs(t - lastNowPlayingUpdate) >= 1.0 {
+                lastNowPlayingUpdate = t
+                updateNowPlaying()
+            }
+        }
         .onChange(of: model.isPlaying) { _, _ in updateNowPlaying() }
     }
 
-    // MARK: 手势层
+    // MARK: 手势处理（UIKit 手势层回调：点击/双击/长按左右/拖动）
 
-    private var gestureLayer: some View {
-        Color.clear
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                model.togglePlay()
-                flashHUD(model.isPlaying ? "播放" : "暂停", icon: model.isPlaying ? "play.fill" : "pause.fill", autoHide: true)
-                scheduleHide()
+    private func handlePanChanged(_ translation: CGSize, _ size: CGSize) {
+        let w = max(size.width, 1)
+        if dragMode == .none {
+            if abs(translation.width) > abs(translation.height) {
+                dragMode = .seek
+                gestureStartTime = model.currentTime
+            } else if panStartX < w / 2 {
+                dragMode = .brightness
+                gestureStartBrightness = PlayerSystemUI.currentBrightness()
+            } else {
+                dragMode = .volume
+                gestureStartVolume = PlayerSystemUI.currentVolume()
             }
-            .onTapGesture {
-                toggleControls()
+        }
+        switch dragMode {
+        case .seek:
+            let delta = Double(translation.width / w) * max(min(model.duration, 600), 120)
+            let target = min(max(0, gestureStartTime + delta), model.duration)
+            seekPreview = target
+            let sign = delta >= 0 ? "+" : "-"
+            let diff = Int(abs(target - gestureStartTime))
+            flashHUD("\(fmtTime(target))  (\(sign)\(diff)s)", icon: delta >= 0 ? "forward.end.fill" : "backward.end.fill")
+        case .brightness:
+            let delta = -Float(translation.height / 320)
+            let val = min(1, max(0.02, Float(gestureStartBrightness) + delta))
+            PlayerSystemUI.setBrightness(CGFloat(val))
+            flashHUD("亮度 \(Int(val * 100))%", icon: "sun.max.fill")
+        case .volume:
+            let delta = -Float(translation.height / 320)
+            let val = min(1, max(0, gestureStartVolume + delta))
+            PlayerSystemUI.setVolume(val)
+            flashHUD("音量 \(Int(val * 100))%", icon: "speaker.wave.2.fill")
+        case .none:
+            break
+        }
+    }
+
+    private func handlePanEnded(_ translation: CGSize, _ size: CGSize) {
+        if dragMode == .seek { model.seek(to: seekPreview) }
+        dragMode = .none
+        scheduleHUDClear()
+    }
+
+    private func startLongSeek(forward: Bool) {
+        longSeekTask?.cancel()
+        hudTask?.cancel()
+        hudIcon = forward ? "forward.fill" : "backward.fill"
+        hudText = forward ? "快进中…" : "快退中…"
+        longSeekTask = Task { @MainActor in
+            while !Task.isCancelled {
+                model.skip(forward ? 1.2 : -1.2)
+                hudText = (forward ? "快进中 " : "快退中 ") + fmtTime(model.currentTime)
+                try? await Task.sleep(nanoseconds: 150_000_000)
             }
-            .onLongPressGesture(minimumDuration: 0.28, maximumDistance: 40) {
-                // 长按触发时 onPressingChanged 已处理
-            } onPressingChanged: { pressing in
-                if pressing {
-                    guard model.isPlaying else { return }
-                    boostSavedRate = model.rate
-                    if boostSavedRate < 2.0 { model.setRate(2.0) }
-                    boostActive = true
-                    flashHUD("2.0x 快进", icon: "forward.fill")
-                } else if boostActive {
-                    boostActive = false
-                    model.setRate(boostSavedRate)
-                    hudTask?.cancel()
-                    hudText = ""
-                }
-            }
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 14)
-                    .onChanged { v in
-                        let w = max(UIScreen.main.bounds.width, 1)
-                        if dragMode == .none {
-                            if abs(v.translation.width) > abs(v.translation.height) {
-                                dragMode = .seek
-                                gestureStartTime = model.currentTime
-                            } else if v.startLocation.x < w / 2 {
-                                dragMode = .brightness
-                                gestureStartBrightness = PlayerSystemUI.currentBrightness()
-                            } else {
-                                dragMode = .volume
-                                gestureStartVolume = PlayerSystemUI.currentVolume()
-                            }
-                        }
-                        switch dragMode {
-                        case .seek:
-                            let delta = Double(v.translation.width / w) * max(min(model.duration, 600), 120)
-                            let target = min(max(0, gestureStartTime + delta), model.duration)
-                            seekPreview = target
-                            let sign = delta >= 0 ? "+" : "-"
-                            let diff = Int(abs(target - gestureStartTime))
-                            flashHUD("\(fmtTime(target))  (\(sign)\(diff)s)", icon: delta >= 0 ? "forward.end.fill" : "backward.end.fill")
-                        case .brightness:
-                            let delta = -Float(v.translation.height / 320)
-                            let val = min(1, max(0.02, Float(gestureStartBrightness) + delta))
-                            PlayerSystemUI.setBrightness(CGFloat(val))
-                            flashHUD("亮度 \(Int(val * 100))%", icon: "sun.max.fill")
-                        case .volume:
-                            let delta = -Float(v.translation.height / 320)
-                            let val = min(1, max(0, gestureStartVolume + delta))
-                            PlayerSystemUI.setVolume(val)
-                            flashHUD("音量 \(Int(val * 100))%", icon: "speaker.wave.2.fill")
-                        case .none:
-                            break
-                        }
-                    }
-                    .onEnded { _ in
-                        if dragMode == .seek {
-                            model.seek(to: seekPreview)
-                        }
-                        dragMode = .none
-                        scheduleHUDClear()
-                    }
-            )
+        }
+    }
+
+    private func stopLongSeek() {
+        guard longSeekTask != nil else { return }
+        longSeekTask?.cancel()
+        longSeekTask = nil
+        scheduleHUDClear(delay: 0.35)
     }
 
     private func flashHUD(_ text: String, icon: String, autoHide: Bool = false) {
@@ -863,21 +925,32 @@ struct PlayerScreen: View {
                     .lineLimit(1)
             }
             Spacer()
-            Button {
-                fillMode.toggle()
-                flashHUD(fillMode ? "画面填充" : "适应屏幕", icon: "aspectratio", autoHide: true)
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "aspectratio")
-                    Text(fillMode ? "填充" : "适应")
+            Menu {
+                Button("关闭字幕" + (selectedSub == nil ? " ✓" : "")) {
+                    selectedSub = nil
+                    Task { await subs.load(nil) }
                 }
-                .font(.caption2.weight(.semibold))
+                ForEach(tracks) { t in
+                    Button(t.label + (selectedSub?.id == t.id ? " ✓" : "")) {
+                        selectedSub = t
+                        Task { await subs.load(t) }
+                    }
+                }
+                if tracks.isEmpty {
+                    Text("该片源暂无字幕")
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "captions.bubble")
+                    Text(selectedSub?.label ?? "字幕")
+                        .lineLimit(1)
+                }
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 6)
                 .background(.ultraThinMaterial, in: Capsule())
             }
-            .buttonStyle(.plain)
             if pipController != nil {
                 Button {
                     if let c = pipController {
@@ -885,19 +958,6 @@ struct PlayerScreen: View {
                     }
                 } label: {
                     Image(systemName: "pip.enter")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
-                .buttonStyle(.plain)
-            }
-            if WallPrefs.shared.autoLandscape {
-                Button {
-                    PlayerOrientation.set(.portrait)
-                    onClose()
-                } label: {
-                    Image(systemName: "rectangle.portrait.and.arrow.right")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .frame(width: 36, height: 36)
@@ -953,6 +1013,10 @@ struct PlayerScreen: View {
             return "-" + fmtTime(max(0, model.duration - cur))
         }
         return fmtTime(model.duration)
+    }
+
+    private var tracks: [SubtitleTrack] {
+        sources.first(where: { $0.id == currentSource })?.subs ?? []
     }
 
     private var currentSourceLabel: String {
@@ -1052,7 +1116,7 @@ struct PlayerScreen: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text("双击播放/暂停 · 长按 2x 快进 · 左滑亮度 / 右滑音量 · 横滑拖动进度")
+            Text("双击播放/暂停 · 长按左/右半屏快退/快进 · 左/右竖滑亮度/音量 · 横滑进度")
                 .font(.system(size: 10))
                 .foregroundStyle(.white.opacity(0.45))
         }
@@ -1073,7 +1137,14 @@ struct PlayerScreen: View {
                 .padding(.horizontal, 30)
             HStack(spacing: 12) {
                 Button("重试") {
-                    if let u = APIClient.shared.streamURL(urlCode, index: currentSource) { model.load(u) }
+                    if !urlCode.isEmpty {
+                        if let s = sources.first(where: { $0.id == currentSource }),
+                           let u = APIClient.shared.playbackURL(urlCode, source: s) {
+                            model.load(u)
+                        } else if let u = APIClient.shared.streamURL(urlCode, index: currentSource) {
+                            model.load(u)
+                        }
+                    }
                 }
                 .buttonStyle(.borderedProminent).tint(.pink)
                 Button("关闭") { onClose() }
@@ -1181,4 +1252,119 @@ func fmtTime(_ s: Double) -> String {
     let sec = total % 60
     if h > 0 { return String(format: "%d:%02d:%02d", h, m, sec) }
     return String(format: "%02d:%02d", m, sec)
+}
+
+
+// MARK: - UIKit 手势层（点击 / 双击 / 长按左半或右半 / 拖动）
+
+struct PlayerGestureOverlay: UIViewRepresentable {
+    let onSingleTap: () -> Void
+    let onDoubleTap: () -> Void
+    let onLongPressBegan: (Bool) -> Void
+    let onLongPressEnded: () -> Void
+    let onPanBegan: (CGFloat) -> Void
+    let onPanChanged: (CGSize, CGSize) -> Void
+    let onPanEnded: (CGSize, CGSize) -> Void
+
+    func makeUIView(context: Context) -> PlayerGestureUIView {
+        let v = PlayerGestureUIView()
+        assign(v)
+        return v
+    }
+
+    func updateUIView(_ uiView: PlayerGestureUIView, context: Context) {
+        assign(uiView)
+    }
+
+    private func assign(_ v: PlayerGestureUIView) {
+        v.onSingleTap = onSingleTap
+        v.onDoubleTap = onDoubleTap
+        v.onLongPressBegan = onLongPressBegan
+        v.onLongPressEnded = onLongPressEnded
+        v.onPanBegan = onPanBegan
+        v.onPanChanged = onPanChanged
+        v.onPanEnded = onPanEnded
+    }
+}
+
+final class PlayerGestureUIView: UIView, UIGestureRecognizerDelegate {
+    var onSingleTap: (() -> Void)?
+    var onDoubleTap: (() -> Void)?
+    var onLongPressBegan: ((Bool) -> Void)?
+    var onLongPressEnded: (() -> Void)?
+    var onPanBegan: ((CGFloat) -> Void)?
+    var onPanChanged: ((CGSize, CGSize) -> Void)?
+    var onPanEnded: ((CGSize, CGSize) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = false
+        setUp()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        backgroundColor = .clear
+        setUp()
+    }
+
+    private func setUp() {
+        let double = UITapGestureRecognizer(target: self, action: #selector(handleDouble(_:)))
+        double.numberOfTapsRequired = 2
+        let single = UITapGestureRecognizer(target: self, action: #selector(handleSingle(_:)))
+        single.numberOfTapsRequired = 1
+        single.require(toFail: double)
+
+        let long = UILongPressGestureRecognizer(target: self, action: #selector(handleLong(_:)))
+        long.minimumPressDuration = 0.32
+        long.allowableMovement = 30
+        long.delegate = self
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = self
+
+        addGestureRecognizer(double)
+        addGestureRecognizer(single)
+        addGestureRecognizer(long)
+        addGestureRecognizer(pan)
+    }
+
+    @objc private func handleSingle(_ g: UITapGestureRecognizer) { onSingleTap?() }
+    @objc private func handleDouble(_ g: UITapGestureRecognizer) { onDoubleTap?() }
+
+    @objc private func handleLong(_ g: UILongPressGestureRecognizer) {
+        switch g.state {
+        case .began:
+            let x = g.location(in: self).x
+            onLongPressBegan?(x > bounds.width / 2)
+        case .ended, .cancelled, .failed:
+            onLongPressEnded?()
+        default:
+            break
+        }
+    }
+
+    @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+        let trans = g.translation(in: self)
+        let size = bounds.size
+        switch g.state {
+        case .began:
+            onPanBegan?(g.location(in: self).x)
+        case .changed:
+            onPanChanged?(CGSize(width: trans.x, height: trans.y), size)
+        case .ended, .cancelled, .failed:
+            onPanEnded?(CGSize(width: trans.x, height: trans.y), size)
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        let hasPan = (g is UIPanGestureRecognizer) || (other is UIPanGestureRecognizer)
+        let hasLong = (g is UILongPressGestureRecognizer) || (other is UILongPressGestureRecognizer)
+        return hasPan && hasLong
+    }
 }

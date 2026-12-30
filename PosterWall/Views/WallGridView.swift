@@ -28,7 +28,12 @@ struct WallGridView: View {
                 .navigationTitle("海报墙")
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $filters.query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "番号 / 演员 / 片商 / 标题")
-                .toolbar { wallToolbar }
+                .overlay(alignment: .topTrailing) {
+                    topRightBar
+                        .opacity(chrome.hideTopBar ? 0 : 1)
+                        .offset(y: chrome.hideTopBar ? -60 : 0)
+                        .animation(.easeInOut(duration: 0.22), value: chrome.hideTopBar)
+                }
                 .navigationDestination(for: Work.self) { w in
                     DetailView(work: w)
                 }
@@ -345,88 +350,79 @@ struct WallGridView: View {
     private var continueSection: some View {
         let items = continueItems
         if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "play.circle.fill").foregroundStyle(.pink)
-                    Text("继续播放").font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text("\(items.count) 部").font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14)
+            let cardW = max(150, (UIScreen.main.bounds.width - 32 - 14) / 2)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("继续观看")
+                    .font(.system(size: 20, weight: .bold))
+                    .padding(.horizontal, 16)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 14) {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, pair in
-                            continueCard(pair.0, pair.1)
+                            continueCard(pair.0, pair.1, width: cardW)
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
                 }
             }
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
-            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 6)
         }
     }
 
-    private func continueTimeText(_ rec: PlaybackRecord) -> String {
-        if rec.duration > 1 {
-            return fmtTime(rec.progress) + " / " + fmtTime(rec.duration)
-        }
-        return fmtTime(rec.progress)
-    }
-
-    private func continueCard(_ rec: PlaybackRecord, _ w: Work) -> some View {
+    private func continueCard(_ rec: PlaybackRecord, _ w: Work, width: CGFloat) -> some View {
         let urls = APIClient.shared.coverCandidates(w, covers: store.covers, tier: prefs.tier, side: .landscape)
+        let imgH = width * 9 / 16
         return NavigationLink(value: w) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(spacing: 6) {
                 ZStack(alignment: .bottom) {
                     Color.black
-                    CoverImage(urls: urls, maxPixel: 640)
-                        .frame(width: 200, height: 112)
+                    CoverImage(urls: urls, maxPixel: 720)
+                        .frame(width: width, height: imgH)
                         .clipped()
-                    LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
-                    HStack {
-                        Image(systemName: "play.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(.white)
-                        Spacer()
+                    LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+                        .frame(height: imgH * 0.45)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .allowsHitTesting(false)
+                    if rec.progress > 1 && rec.duration > 1 {
                         Text(continueTimeText(rec))
                             .font(.system(size: 9, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.88))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(.black.opacity(0.45), in: Capsule())
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(6)
                     }
-                    .padding(8)
                 }
-                .frame(width: 200, height: 112)
+                .frame(width: width, height: imgH)
                 .overlay(alignment: .bottomLeading) {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(.white.opacity(0.28)).frame(height: 3)
-                            Capsule().fill(Color.pink).frame(width: max(4, geo.size.width * CGFloat(rec.fraction)), height: 3)
+                            Capsule().fill(.white.opacity(0.30)).frame(height: 3)
+                            Capsule().fill(Color.pink).frame(width: max(rec.progress > 1 ? 4 : 0, geo.size.width * CGFloat(rec.fraction)), height: 3)
                         }
                     }
                     .frame(height: 3)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 3)
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 4)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(w.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                    Text(w.k).font(.system(size: 9)).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(width: 200, alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                Text(w.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                Text(String(w.d.prefix(4)))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
-            .frame(width: 200)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.12), lineWidth: 0.8))
+            .frame(width: width)
         }
         .buttonStyle(.plain)
         .contextMenu {
             Button(role: .destructive) {
                 history.remove(rec.code)
             } label: {
-                Label("移除播放记录", systemImage: "trash")
+                Label("移除观看记录", systemImage: "trash")
             }
         }
     }
@@ -501,8 +497,10 @@ struct WallGridView: View {
         guard abs(newValue - oldValue) > 6 else { return }
         if newValue > oldValue && newValue > 60 {
             if !chrome.hideTabBar { chrome.hideTabBar = true }
+            if !chrome.hideTopBar { chrome.hideTopBar = true }
         } else if newValue < oldValue || newValue <= 24 {
             if chrome.hideTabBar { chrome.hideTabBar = false }
+            if chrome.hideTopBar { chrome.hideTopBar = false }
         }
     }
 
@@ -520,23 +518,38 @@ struct WallGridView: View {
 
     // MARK: - 顶栏
 
-    @ToolbarContentBuilder
-    private var wallToolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            HStack(spacing: 14) {
-                Button { showAccount = true } label: {
-                    Image(systemName: store.user == nil ? "person.crop.circle" : "person.crop.circle.fill")
-                        .foregroundStyle(store.user == nil ? Color.secondary : Color.pink)
-                }
-                Button { showLayout = true } label: {
-                    Image(systemName: prefs.coverMode == .landscape ? "rectangle.grid.1x2" : "rectangle.grid.2x2")
-                }
-                Button { showFilters = true } label: {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
-                        .foregroundStyle(filters.hasActiveFilters ? .pink : .primary)
+    // MARK: - 右上角玻璃按钮条（下滑自动隐藏）
+
+    private var topRightBar: some View {
+        HStack(spacing: 2) {
+            barButton(store.user == nil ? "person.crop.circle" : "person.crop.circle.fill",
+                      tint: store.user == nil ? Color.primary : Color.pink) { showAccount = true }
+            barButton(prefs.coverMode == .landscape ? "rectangle" : "rectangle.portrait",
+                      tint: Color.primary) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    prefs.coverMode = prefs.coverMode == .landscape ? .portrait : .landscape
                 }
             }
+            barButton("slider.horizontal.3", tint: Color.primary) { showLayout = true }
+            barButton("line.3.horizontal.decrease", tint: filters.hasActiveFilters ? Color.pink : Color.primary) { showFilters = true }
         }
+        .padding(5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .padding(.top, 8)
+        .padding(.trailing, 12)
+    }
+
+    private func barButton(_ icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(.white.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 卡片

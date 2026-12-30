@@ -375,6 +375,24 @@ final class APIClient {
         return absolute("/api/wall/stream/\(c)?i=\(index)")
     }
 
+    /// 根据源格式选择播放地址：MP4/MOV 直走流代理；MKV/AVI/WMV 等走 NAS ffmpeg 实时转封装 HLS
+    func playbackURL(_ code: String, source: PlaySource) -> URL? {
+        let ext = source.ext.lowercased()
+        if ext == "mp4" || ext == "m4v" || ext == "mov" {
+            return streamURL(code, index: source.id)
+        }
+        let key = ShotLoader.normCode(code) + "_\(source.id)"
+        if let u = absolute("/api/wall/hls/\(key)/index.m3u8") { return u }
+        return streamURL(code, index: source.id)
+    }
+
+    /// 字幕 VTT 地址（play.json 中路径相对 /wall-data/）
+    func subtitleURL(_ path: String) -> URL? {
+        if path.hasPrefix("http://") || path.hasPrefix("https://") { return URL(string: path) }
+        let cleaned = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        return absolute("/wall-data/" + cleaned)
+    }
+
     func trailer(_ code: String) async throws -> TrailerResponse {
         let c = code.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? code
         return try await request("/api/wall/trailer/\(c)")
