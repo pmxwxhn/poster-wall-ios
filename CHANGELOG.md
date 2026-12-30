@@ -15,7 +15,7 @@
   - `MkvCodec`：avcC / hvcC 参数集 → `CMVideoFormatDescription`，AAC AudioSpecificConfig → `CMAudioFormatDescription`
   - `MkvPlayerEngine`：视频走 `AVSampleBufferDisplayLayer`（VideoToolbox 硬件解码），音频走 `AVSampleBufferAudioRenderer`，由 `AVSampleBufferRenderSynchronizer` 统一时钟；按簇缓冲节流（最多领先 12 秒），Cues 定位跳转，无 Cues 时按簇扫描；播放/暂停/倍速/±10s/进度条/续播全部复用现有控制层
   - 选择策略：MKV 源优先设备端解码；遇到不支持的编码（如 AVI/WMV/MPG 或非 AAC 音频）或解码出错时**自动回退 NAS HLS**，不黑屏
-- 版本号 V0.0.9（build 17）
+- 版本号 V0.0.9（build 18）
 
 
 ### 新增与调整（build 16 · 继续观看 / 详情交互 / 字幕 / MKV）

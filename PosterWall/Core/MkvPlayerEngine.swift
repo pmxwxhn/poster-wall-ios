@@ -384,7 +384,40 @@ enum MkvParse {
 // MARK: - 参数集 → CoreMedia 格式描述
 
 enum MkvCodec {
-    private static func readParamSets(_ cp: Data, countAt pos: Int) -> [Data] { [] }
+    private static func makeFormat(parameterSets sets: [Data], hevc: Bool, nal: Int) -> CMFormatDescription? {
+        let datas = sets.map { NSData(data: $0) }
+        var ptrs: [UnsafePointer<UInt8>] = []
+        var szs: [Int] = []
+        for d in datas {
+            guard let bytes = d.bytes.assumingMemoryBound(to: UInt8.self) as UnsafePointer<UInt8>? else { continue }
+            ptrs.append(bytes)
+            szs.append(d.length)
+        }
+        guard !ptrs.isEmpty else { return nil }
+        var fmt: CMFormatDescription?
+        let st: OSStatus
+        if hevc {
+            st = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                allocator: kCFAllocatorDefault,
+                parameterSetCount: ptrs.count,
+                parameterSetPointers: &ptrs,
+                parameterSetSizes: &szs,
+                nalUnitHeaderLength: Int32(nal),
+                extensions: nil,
+                formatDescriptionOut: &fmt
+            )
+        } else {
+            st = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                allocator: kCFAllocatorDefault,
+                parameterSetCount: ptrs.count,
+                parameterSetPointers: &ptrs,
+                parameterSetSizes: &szs,
+                nalUnitHeaderLength: Int32(nal),
+                formatDescriptionOut: &fmt
+            )
+        }
+        return st == noErr ? fmt : nil
+    }
 
     static func makeVideoFormat(track: MkvTrackInfo) throws -> (CMVideoFormatDescription, Int) {
         let cp = track.codecPrivate
@@ -415,15 +448,9 @@ enum MkvCodec {
                 pos += len
             }
             guard sets.count >= 2 else { throw MkvError.unsupported("H.264 参数集缺失") }
-            var fmt: CMFormatDescription?
-            let st = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                allocator: kCFAllocatorDefault,
-                parameterSets: sets,
-                parameterSetCount: sets.count,
-                nalUnitHeaderLength: Int32(nal),
-                formatDescriptionOut: &fmt
-            )
-            guard st == noErr, let f = fmt else { throw MkvError.unsupported("H.264 参数集创建失败") }
+            guard let f = makeFormat(parameterSets: sets, hevc: false, nal: nal) else {
+                throw MkvError.unsupported("H.264 参数集创建失败")
+            }
             return (f, nal)
         }
         if track.codecID == "V_MPEGH/ISO/HEVC" {
@@ -454,16 +481,9 @@ enum MkvCodec {
             }
             guard !sps.isEmpty, !pps.isEmpty else { throw MkvError.unsupported("HEVC 参数集缺失") }
             let sets = vps + sps + pps
-            var fmt: CMFormatDescription?
-            let st = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                allocator: kCFAllocatorDefault,
-                parameterSets: sets,
-                parameterSetCount: sets.count,
-                nalUnitHeaderLength: Int32(nal),
-                extensions: nil,
-                formatDescriptionOut: &fmt
-            )
-            guard st == noErr, let f = fmt else { throw MkvError.unsupported("HEVC 参数集创建失败") }
+            guard let f = makeFormat(parameterSets: sets, hevc: true, nal: nal) else {
+                throw MkvError.unsupported("HEVC 参数集创建失败")
+            }
             return (f, nal)
         }
         throw MkvError.unsupported("视频编码 \(track.codecID) 暂不支持设备端解码")
