@@ -1,0 +1,57 @@
+name: Build PosterWall iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    name: Xcode Release -> unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Archive (no codesign)
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild -project PosterWall.xcodeproj \
+            -scheme PosterWall \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/PosterWall.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            clean archive 2>&1 | tee build/xcodebuild.log
+          test -f build/PosterWall.xcarchive/Products/Applications/PosterWall.app/PosterWall
+
+      - name: Pack unsigned IPA
+        run: |
+          set -euo pipefail
+          mkdir -p build/ipa/Payload
+          cp -R build/PosterWall.xcarchive/Products/Applications/PosterWall.app build/ipa/Payload/
+          (cd build/ipa && zip -qry ../PosterWall.ipa Payload)
+          ls -lh build/PosterWall.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PosterWall-IPA
+          path: build/PosterWall.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
