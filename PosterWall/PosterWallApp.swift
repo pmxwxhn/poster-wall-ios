@@ -18,7 +18,7 @@ struct PosterWallApp: App {
                 if !unlocked {
                     lockView
                 } else if phase == .ready {
-                    WallGridView()
+                    MainTabView()
                         .environmentObject(store)
                 } else {
                     OnboardingView(
@@ -34,7 +34,7 @@ struct PosterWallApp: App {
             }
             .preferredColorScheme(.dark)
             .sheet(isPresented: $showSettings) {
-                SettingsView()
+                SettingsView(isSheet: true)
                     .environmentObject(store)
             }
             .task { await bootstrap() }

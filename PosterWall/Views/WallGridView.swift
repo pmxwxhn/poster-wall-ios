@@ -6,7 +6,6 @@ struct WallGridView: View {
     @State private var filters = WallFilters()
     @State private var shown = 36
     @State private var showFilters = false
-    @State private var showSettings = false
     @State private var showPlaylists = false
     @State private var navPath = NavigationPath()
 
@@ -27,7 +26,6 @@ struct WallGridView: View {
                     DetailView(work: w)
                 }
                 .sheet(isPresented: $showFilters) { FilterSheet(filters: $filters) }
-                .sheet(isPresented: $showSettings) { SettingsView() }
                 .sheet(isPresented: $showPlaylists) { PlaylistSheet() }
                 .refreshable { await store.load(force: true) }
                 .task { await store.load() }
@@ -97,9 +95,6 @@ struct WallGridView: View {
 
     @ToolbarContentBuilder
     private var wallToolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button { showSettings = true } label: { Image(systemName: "gearshape") }
-        }
         ToolbarItem(placement: .topBarTrailing) {
             HStack(spacing: 14) {
                 Button { showPlaylists = true } label: { Image(systemName: "list.bullet.rectangle") }

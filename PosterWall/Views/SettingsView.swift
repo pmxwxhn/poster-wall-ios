@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct SettingsView: View {
+    var isSheet: Bool = false
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var store: WallStore
     private let api = APIClient.shared
@@ -109,14 +110,41 @@ struct SettingsView: View {
                     }
                     .foregroundStyle(.orange)
                 }
+
+                Section("关于") {
+                    HStack {
+                        Text("应用版本")
+                        Spacer()
+                        Text(appVersion).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("更新日志").font(.caption.weight(.semibold))
+                        Text("V0.0.4 底部玻璃标签栏 / 演员页 / 收藏页 / 默认按评分人数")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text("V0.0.3 自动网络引导 / 新图标与名称「影视中心」/ 修复 404")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text("V0.0.2 预置固定公网入口")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text("V0.0.1 首个可用版本")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             }
             .navigationTitle("设置")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }.fontWeight(.semibold)
+                if isSheet {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完成") { dismiss() }.fontWeight(.semibold)
+                    }
                 }
             }
         }
+    }
+
+    private var appVersion: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        return "V\(short) (build \(build))"
     }
 
     private func extractBase(_ raw: String) -> String? {

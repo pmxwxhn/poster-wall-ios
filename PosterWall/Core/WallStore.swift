@@ -30,7 +30,7 @@ struct WallFilters: Equatable {
     var maker: String = ""
     var series: String = ""
     var onlyFav: Bool = false
-    var sort: SortMode = .score
+    var sort: SortMode = .votes
 
     var hasActiveFilters: Bool {
         actor != nil || !year.isEmpty || !res.isEmpty || ver != 0 || !st.isEmpty || !maker.isEmpty || !series.isEmpty || onlyFav

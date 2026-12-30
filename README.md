@@ -6,6 +6,19 @@ A native SwiftUI client for a self-hosted personal media poster wall — LAN & r
 
 ---
 
+## 界面结构（V0.0.4 起）
+
+底部 Tab 导航，使用系统 `Tab` API，在 iOS 26/27 上自动采用系统 Liquid Glass 玻璃材质底栏：
+
+| Tab | 内容 |
+|---|---|
+| 海报墙 | 默认按**评分人数**排序的海报网格，搜索 / 筛选 / 排序 / 详情 |
+| 演员 | 演员头像墙，点击进入该演员作品 |
+| 收藏 | 我的收藏网格 + 片单管理 |
+| 设置 | 连接入口、账号、画质、Face ID、关于（版本号） |
+
+版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 特性
 
 - **海报墙**：`LazyVGrid` 网格、分页加载、下拉刷新、全文搜索（番号 / 演员 / 片商 / 标题 / 题材）
