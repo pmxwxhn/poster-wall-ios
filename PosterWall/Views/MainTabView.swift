@@ -191,7 +191,8 @@ final class FPSMonitor: NSObject, ObservableObject {
     private var count = 0
     private var last = CACurrentMediaTime()
 
-    init() {
+    override init() {
+        super.init()
         let l = CADisplayLink(target: self, selector: #selector(tick))
         l.add(to: .main, forMode: .common)
         link = l
