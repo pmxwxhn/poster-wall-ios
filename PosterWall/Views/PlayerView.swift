@@ -23,22 +23,23 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     private let lock = NSLock()
     private var session: URLSession!
     private var closed = false
-    let delegateQueue: OperationQueue = {
+    let delegateQueue = DispatchQueue(label: "pwstream.delegate", qos: .userInitiated)
+    private let opQueue: OperationQueue = {
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 1
-        q.qualityOfService = .userInitiated
         return q
     }()
 
     override init() {
         super.init()
+        opQueue.underlyingQueue = delegateQueue
         let cfg = URLSessionConfiguration.default
         cfg.httpCookieStorage = .shared
         cfg.httpShouldSetCookies = true
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 30
         cfg.httpMaximumConnectionsPerHost = 4
-        session = URLSession(configuration: cfg, delegate: self, delegateQueue: delegateQueue)
+        session = URLSession(configuration: cfg, delegate: self, delegateQueue: opQueue)
     }
 
     /// 切换片源/关闭播放器时释放会话并结束未完成请求
