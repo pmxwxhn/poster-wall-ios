@@ -328,7 +328,7 @@ final class PlayerContainerView: UIView {
 
 struct VideoLayerView: UIViewRepresentable {
     let player: AVPlayer
-    var gravity: AVVideoGravity = .resizeAspect
+    var gravity: AVLayerVideoGravity = .resizeAspect
     var onLayer: ((AVPlayerLayer) -> Void)? = nil
 
     func makeUIView(context: Context) -> PlayerContainerView {

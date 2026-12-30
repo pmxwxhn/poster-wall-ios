@@ -244,7 +244,7 @@ struct DetailView: View {
                 Text(String(format: "%.2f", work.s)).font(.subheadline.weight(.semibold))
                 Text("\(work.n) 人评分").font(.caption).foregroundStyle(.secondary)
                 if !work.r.isEmpty { badge(work.r, color: .pink) }
-                if !work.st.isEmpty { badge(statusLabel(work.st), color: .secondary) }
+                if !work.st.isEmpty { badge(statusText, color: .secondary) }
                 Spacer()
             }
         }
@@ -500,7 +500,7 @@ struct DetailView: View {
 
     // MARK: - 播放逻辑
 
-    private var statusLabel: String {
+    private var statusText: String {
         switch work.st {
         case "ok": return "已入库"
         case "mid": return "离线中"
