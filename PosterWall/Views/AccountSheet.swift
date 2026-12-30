@@ -8,6 +8,9 @@ struct AccountSheet: View {
     @State private var password = APIClient.shared.savedPassword
     @State private var message = ""
     @State private var busy = false
+    @State private var switching = false
+
+    private var showLoginForm: Bool { store.user == nil || switching }
 
     var body: some View {
         NavigationStack {
@@ -27,13 +30,16 @@ struct AccountSheet: View {
                         Button("退出登录", role: .destructive) {
                             Task {
                                 await store.signOut()
+                                switching = false
                                 message = "已退出登录"
                             }
                         }
+                        Button("切换账号") { switching = true }
                     }
                 }
 
-                Section(store.user == nil ? "登录账号" : "切换账号") {
+                if showLoginForm {
+                Section(store.user == nil ? "登录账号" : "切换到其他账号") {
                     TextField("账号（如 115LTX1）", text: $username)
                         .textContentType(.username)
                         .autocorrectionDisabled()
@@ -49,6 +55,7 @@ struct AccountSheet: View {
                                 message = e
                             } else {
                                 message = ""
+                                switching = false
                                 await store.refreshUserState()
                                 dismiss()
                             }
@@ -60,6 +67,7 @@ struct AccountSheet: View {
                         }
                     }
                     .disabled(busy || username.isEmpty || password.isEmpty)
+                }
                 }
 
                 if !message.isEmpty {

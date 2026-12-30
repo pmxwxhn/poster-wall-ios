@@ -44,6 +44,13 @@ struct WallGridView: View {
                 wallGrid
             }
         }
+        .background(
+            LinearGradient(
+                colors: [Color.pink.opacity(0.10), Color.purple.opacity(0.06), Color.clear],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
     }
 
     private var loadingView: some View {
@@ -151,19 +158,26 @@ struct WallGridView: View {
         VStack(alignment: .leading, spacing: 0) {
             CoverImage(urls: coverURLs(w))
                 .aspectRatio(prefs.cardRatio, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(alignment: .topLeading) { codeBadge(w.k) }
                 .overlay(alignment: .topTrailing) { resBadge(w.r) }
                 .overlay(alignment: .bottomTrailing) { favBadge(w.k) }
-            HStack(spacing: 4) {
-                Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.yellow)
-                Text(String(format: "%.2f", w.s)).font(.system(size: 10, weight: .semibold))
-                Spacer()
-                Text(w.n > 0 ? "\(w.n)人" : "").font(.system(size: 9)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.yellow)
+                    Text(String(format: "%.2f", w.s)).font(.system(size: 10, weight: .semibold))
+                    Spacer()
+                    Text(w.n > 0 ? "\(w.n)人" : "").font(.system(size: 9)).foregroundStyle(.secondary)
+                }
+                Text(w.title).font(.system(size: 10)).lineLimit(1).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 2).padding(.top, 4)
-            Text(w.title).font(.system(size: 10)).lineLimit(1).foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.08), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
     }
 
     private func coverURLs(_ w: Work) -> [URL] {

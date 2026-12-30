@@ -70,6 +70,9 @@ struct ActorsView: View {
             .navigationTitle("演员")
             .searchable(text: $query, prompt: "搜索演员")
             .contentMargins(.bottom, 100, for: .scrollContent)
+            .navigationDestination(for: Work.self) { w in
+                DetailView(work: w)
+            }
         }
     }
 
@@ -119,8 +122,5 @@ struct ActorWorksView: View {
         }
         .navigationTitle(actorName)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: Work.self) { w in
-            DetailView(work: w)
-        }
     }
 }

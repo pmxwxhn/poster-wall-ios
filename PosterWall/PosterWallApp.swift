@@ -6,6 +6,7 @@ import LocalAuthentication
 struct PosterWallApp: App {
     @StateObject private var store = WallStore.shared
     @ObservedObject private var theme = ThemeManager.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var phase: SetupPhase = .probing
     @State private var candidates: [ProbeCandidate] = []
     @State private var connectedAddress = ""
@@ -39,8 +40,11 @@ struct PosterWallApp: App {
                     .environmentObject(store)
             }
             .task { await bootstrap() }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-                if UserDefaults.standard.bool(forKey: "pw.faceid") { unlocked = false }
+            .onChange(of: scenePhase) { _, p in
+                // 仅在真正进入后台时上锁，避免 Face ID 弹窗触发 willResignActive 导致反复锁定
+                if p == .background, UserDefaults.standard.bool(forKey: "pw.faceid") {
+                    unlocked = false
+                }
             }
         }
     }
@@ -58,8 +62,13 @@ struct PosterWallApp: App {
     private func unlock() {
         let ctx = LAContext()
         ctx.localizedReason = "解锁影视中心"
+        ctx.localizedFallbackTitle = ""
         var err: NSError?
-        if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) {
+        if ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) {
+            ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "解锁影视中心") { ok, _ in
+                Task { @MainActor in unlocked = ok }
+            }
+        } else if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) {
             ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁影视中心") { ok, _ in
                 Task { @MainActor in unlocked = ok }
             }

@@ -5,6 +5,25 @@
 
 ---
 
+## V0.0.8 — 2026-12-30
+
+### 新增
+- 自定义全屏播放器：顶部返回 / 标题 / 源切换 / 倍速（0.5x–2x），中央播放暂停，底部可拖动进度条与时间，控制层自动隐藏，失败提示与重试
+- 预览截图双 Tab：**影片截图**（`sh` 长图按 2 列规则裁成单帧）与 **官方截图**（`lf` 单图），网格内联展示
+- 单图灯箱：左右分页滑动、双击 / 捏合缩放、页码计数
+
+### 修复
+- **无法播放**：服务端 `/api/wall/stream` 对 `application/octet-stream` 按扩展名修正为 `video/mp4`（NAS 补丁，integrity 34/34）；播放器注入 Cookie 头
+- **Face ID 仍弹密码**：补充 `NSFaceIDUsageDescription`，解锁优先 `deviceOwnerAuthenticationWithBiometrics`；改用 `scenePhase == .background` 上锁，避免 Face ID 弹窗触发锁定循环
+- **演员页点影片进不了详情**：`navigationDestination(for: Work.self)` 提升到 `ActorsView` 的 NavigationStack 根
+- **账号面板显示两个登录框**：已登录时仅显示「当前账号 + 退出登录 / 切换账号」，点击切换才出现登录表单
+- 卡片改为磨砂信息条（ultraThinMaterial）+ 圆角 12 + 描边阴影，页面加品牌渐变底
+
+### 变更
+- 版本号 V0.0.8（build 8）
+
+---
+
 ## V0.0.7 — 2026-12-30
 
 ### 新增

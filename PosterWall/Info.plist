@@ -39,6 +39,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于解锁影视中心，保护你的私人媒体库</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于连接局域网内的家庭媒体服务器（192.168.31.49:8730）</string>
 	<key>NSAppTransportSecurity</key>
