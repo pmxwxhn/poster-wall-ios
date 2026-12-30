@@ -8,8 +8,11 @@ on:
 jobs:
   build:
     name: Xcode Release -> unsigned IPA
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
+    concurrency:
+      group: posterwall-ios-build
+      cancel-in-progress: true
 
     steps:
       - name: Checkout
