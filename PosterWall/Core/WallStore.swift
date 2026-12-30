@@ -84,6 +84,7 @@ final class WallStore: ObservableObject {
 
     private var haystack: [String] = []
     private var titleLower: [String] = []
+    private var byCode: [String: Work] = [:]
     private var cacheDir: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let d = base.appendingPathComponent("pw_wall", isDirectory: true)
@@ -373,8 +374,17 @@ final class WallStore: ObservableObject {
         return m.filter { $0.value >= 2 }.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }
     }
 
-    /// 指定演员是否为影片主演（用于演员墙按作品数/评分排序）
-    func works(ofActor idx: Int) -> [Work] {
-        works.filter { $0.a.contains(idx) }
+    func workByCode(_ code: String) -> Work? { byCode[code] }
+
+    /// 主页轮播：最新入库（按入库时间倒序取前 160）中评分最高的 10 部
+    var carouselWorks: [Work] {
+        let newest = works.sorted {
+            $0.ad != $1.ad ? $0.ad > $1.ad : $0.adt > $1.adt
+        }.prefix(160)
+        return Array(
+            newest.filter { $0.s > 0 }
+                .sorted { $0.s != $1.s ? $0.s > $1.s : $0.n > $1.n }
+                .prefix(10)
+        )
     }
 }

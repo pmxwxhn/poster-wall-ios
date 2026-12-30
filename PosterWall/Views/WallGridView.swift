@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 
 struct WallGridView: View {
     @EnvironmentObject var store: WallStore
@@ -14,6 +15,10 @@ struct WallGridView: View {
     @State private var showAccount = false
     @State private var navPath = NavigationPath()
     @State private var recomputeTask: Task<Void, Never>?
+    @State private var carousel: [Work] = []
+    @State private var carouselIndex = 0
+    @ObservedObject private var history = PlaybackHistory.shared
+    private let carouselTimer = Timer.publish(every: 4.5, on: .main, in: .common).autoconnect()
 
     private let sortChips: [SortMode] = [.votes, .score, .date, .new]
 
@@ -33,15 +38,26 @@ struct WallGridView: View {
                 .refreshable { await store.load(force: true) }
                 .task {
                     await store.load()
+                    carousel = store.carouselWorks
                     recompute(immediate: true)
                 }
                 .onAppear {
+                    if carousel.isEmpty && !store.works.isEmpty { carousel = store.carouselWorks }
                     if list.isEmpty && !store.works.isEmpty { recompute(immediate: true) }
+                }
+                .onReceive(carouselTimer) { _ in
+                    guard carousel.count > 1 else { return }
+                    withAnimation(.easeInOut(duration: 0.45)) {
+                        carouselIndex = (carouselIndex + 1) % carousel.count
+                    }
                 }
                 .onChange(of: filters) { _, _ in recompute() }
                 .onChange(of: prefs.coverMode) { _, _ in shown = 36 }
                 .onChange(of: prefs.columns) { _, _ in shown = 36 }
-                .onChange(of: store.works.count) { _, _ in recompute(immediate: true) }
+                .onChange(of: store.works.count) { _, _ in
+                    carousel = store.carouselWorks
+                    recompute(immediate: true)
+                }
                 .onChange(of: store.fav.count) { _, _ in
                     if filters.onlyFav { recompute(immediate: true) }
                 }
@@ -130,6 +146,10 @@ struct WallGridView: View {
                 if let err = store.errorMessage, !store.works.isEmpty {
                     errorBanner(err)
                 }
+                if !carousel.isEmpty {
+                    carouselView
+                }
+                continueSection
                 sortBar
                 if filters.hasActiveFilters || !filters.query.isEmpty {
                     activeChips
@@ -188,9 +208,8 @@ struct WallGridView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background {
-                                Capsule().fill(active ? Color.pink : Color.white.opacity(0.10))
+                                Capsule().fill(active ? Color.pink : Color(.tertiarySystemFill))
                             }
-                            .overlay(Capsule().strokeBorder(.white.opacity(active ? 0 : 0.12), lineWidth: 0.8))
                     }
                     .buttonStyle(.plain)
                 }
@@ -203,7 +222,7 @@ struct WallGridView: View {
                         .foregroundStyle(filters.sort == .rand ? .pink : .secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(.white.opacity(0.08)))
+                        .background(Capsule().fill(.ultraThinMaterial))
                 }
                 .buttonStyle(.plain)
                 Spacer(minLength: 4)
@@ -212,8 +231,196 @@ struct WallGridView: View {
                     .foregroundStyle(.secondary)
                     .padding(.trailing, 4)
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+        .padding(.horizontal, 12)
+    }
+
+    // MARK: - 顶部轮播：最新入库 · 评分最高 10 部
+
+    private var carouselView: some View {
+        TabView(selection: $carouselIndex) {
+            ForEach(Array(carousel.enumerated()), id: \.offset) { idx, w in
+                carouselCard(idx, w)
+                    .tag(idx)
+                    .padding(.horizontal, 12)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .frame(height: 200)
+        .overlay(alignment: .bottomTrailing) {
+            HStack(spacing: 4) {
+                ForEach(0..<carousel.count, id: \.self) { i in
+                    Capsule()
+                        .fill(i == carouselIndex ? Color.white : Color.white.opacity(0.35))
+                        .frame(width: i == carouselIndex ? 14 : 5, height: 5)
+                        .animation(.easeInOut(duration: 0.25), value: carouselIndex)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.trailing, 24)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private func carouselCard(_ idx: Int, _ w: Work) -> some View {
+        let urls = APIClient.shared.coverCandidates(w, covers: store.covers, tier: prefs.tier, side: .landscape)
+        return NavigationLink(value: w) {
+            ZStack(alignment: .bottomLeading) {
+                Color.black
+                CoverImage(urls: urls, maxPixel: 900)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 200)
+                    .clipped()
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.22), .black.opacity(0.88)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text("最新高分")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(.ultraThinMaterial, in: Capsule())
+                        Text("TOP \(idx + 1)")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(Color.pink.opacity(0.88), in: Capsule())
+                        Spacer()
+                        HStack(spacing: 3) {
+                            Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.yellow)
+                            Text(String(format: "%.2f", w.s))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    Text(w.title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 8) {
+                        Text(w.k).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.92))
+                        if !w.r.isEmpty {
+                            Text(w.r).font(.system(size: 10, weight: .bold)).foregroundStyle(.pink)
+                        }
+                        Text("\(w.n) 人评分").font(.system(size: 10)).foregroundStyle(.white.opacity(0.65))
+                    }
+                }
+                .padding(14)
+                .padding(.bottom, 8)
+            }
+            .frame(height: 200)
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.14), lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 继续播放
+
+    private var continueItems: [(PlaybackRecord, Work)] {
+        var out: [(PlaybackRecord, Work)] = []
+        for rec in history.items where rec.fraction < 0.97 {
+            if let w = store.workByCode(rec.code) {
+                out.append((rec, w))
+            }
+            if out.count >= 10 { break }
+        }
+        return out
+    }
+
+    @ViewBuilder
+    private var continueSection: some View {
+        let items = continueItems
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "play.circle.fill").foregroundStyle(.pink)
+                    Text("继续播放").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("\(items.count) 部").font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, pair in
+                            continueCard(pair.0, pair.1)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+            }
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+            .padding(.horizontal, 12)
+        }
+    }
+
+    private func continueCard(_ rec: PlaybackRecord, _ w: Work) -> some View {
+        let urls = APIClient.shared.coverCandidates(w, covers: store.covers, tier: prefs.tier, side: .landscape)
+        return NavigationLink(value: w) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .bottom) {
+                    Color.black
+                    CoverImage(urls: urls, maxPixel: 640)
+                        .frame(width: 200, height: 112)
+                        .clipped()
+                    LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
+                    HStack {
+                        Image(systemName: "play.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Text(rec.duration > 1 ? "\(fmtTime(rec.progress)) / \(fmtTime(rec.duration))" : fmtTime(rec.progress))
+                            .font(.system(size: 9, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.88))
+                    }
+                    .padding(8)
+                }
+                .frame(width: 200, height: 112)
+                .overlay(alignment: .bottomLeading) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.white.opacity(0.28)).frame(height: 3)
+                            Capsule().fill(Color.pink).frame(width: max(4, geo.size.width * CGFloat(rec.fraction)), height: 3)
+                        }
+                    }
+                    .frame(height: 3)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 3)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(w.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                    Text(w.k).font(.system(size: 9)).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(width: 200, alignment: .leading)
+            }
+            .frame(width: 200)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.12), lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(role: .destructive) {
+                history.remove(rec.code)
+            } label: {
+                Label("移除播放记录", systemImage: "trash")
+            }
         }
     }
 

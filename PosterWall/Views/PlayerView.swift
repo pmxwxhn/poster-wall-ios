@@ -168,6 +168,10 @@ final class PlayerModel: ObservableObject {
     @Published var errorText: String = ""
     @Published var rate: Float = 1.0
 
+    /// 播放进度回调（t, duration），详情页用于写入「继续播放」记录
+    var onProgress: ((Double, Double) -> Void)?
+    private var pendingStart: Double = 0
+
     private var loader: StreamResourceLoader?
     private var timeObserver: Any?
     private var statusObs: NSKeyValueObservation?
@@ -190,9 +194,10 @@ final class PlayerModel: ObservableObject {
     private var usingProxy = false
     private var proxyFallbackTried = false
 
-    func load(_ url: URL) {
+    func load(_ url: URL, startAt: Double = 0) {
         originalURL = url
         proxyFallbackTried = false
+        pendingStart = max(0, startAt)
         startLoad(url, proxy: true)
     }
 
@@ -227,6 +232,12 @@ final class PlayerModel: ObservableObject {
                     self.errorText = ""
                     let d = item.duration.seconds
                     if d.isFinite && d > 0 { self.duration = d }
+                    if self.pendingStart > 1 {
+                        let t = CMTime(seconds: self.pendingStart, preferredTimescale: 600)
+                        self.player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
+                        self.currentTime = self.pendingStart
+                        self.pendingStart = 0
+                    }
                     self.player.playImmediately(atRate: self.rate)
                     self.isPlaying = true
                 case .failed:
@@ -257,11 +268,13 @@ final class PlayerModel: ObservableObject {
             queue: .main
         ) { [weak self] t in
             guard let self = self else { return }
-            self.currentTime = t.seconds.isFinite ? t.seconds : 0
+            let sec = t.seconds.isFinite ? t.seconds : 0
+            self.currentTime = sec
             if self.duration <= 0 {
                 let d = self.player.currentItem?.duration.seconds ?? 0
                 if d.isFinite && d > 0 { self.duration = d }
             }
+            if let cb = self.onProgress { cb(sec, self.duration) }
         }
         endObs = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -285,7 +298,13 @@ final class PlayerModel: ObservableObject {
         if isPlaying { player.pause() } else { player.playImmediately(atRate: rate) }
     }
 
+    func play() { player.playImmediately(atRate: rate) }
+
     func pause() { player.pause() }
+
+    func skip(_ delta: Double) {
+        seek(to: currentTime + delta)
+    }
 
     func seek(to seconds: Double) {
         let target = min(max(0, seconds), max(duration, 0))
@@ -309,12 +328,13 @@ final class PlayerContainerView: UIView {
 
 struct VideoLayerView: UIViewRepresentable {
     let player: AVPlayer
+    var gravity: AVVideoGravity = .resizeAspect
     var onLayer: ((AVPlayerLayer) -> Void)? = nil
 
     func makeUIView(context: Context) -> PlayerContainerView {
         let v = PlayerContainerView()
         v.backgroundColor = .black
-        v.playerLayer.videoGravity = .resizeAspect
+        v.playerLayer.videoGravity = gravity
         v.playerLayer.player = player
         onLayer?(v.playerLayer)
         return v
@@ -322,6 +342,7 @@ struct VideoLayerView: UIViewRepresentable {
 
     func updateUIView(_ uiView: PlayerContainerView, context: Context) {
         if uiView.playerLayer.player !== player { uiView.playerLayer.player = player }
+        if uiView.playerLayer.videoGravity != gravity { uiView.playerLayer.videoGravity = gravity }
         onLayer?(uiView.playerLayer)
     }
 }
@@ -372,7 +393,6 @@ struct InlinePlayerView: View {
                 errorOverlay
             }
         }
-        .frame(height: 280)
         .clipped()
         .contentShape(Rectangle())
         .gesture(
@@ -522,13 +542,17 @@ struct PlayerScreen: View {
 
     // 画中画
     @State private var pipController: AVPictureInPictureController?
+    // 画面比例 / 剩余时间 / 锁屏控制
+    @State private var fillMode = false
+    @State private var showRemaining = false
+    @State private var remoteTokens: [Any] = []
 
-    private let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    private let rates: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VideoLayerView(player: model.player, onLayer: { layer in
+            VideoLayerView(player: model.player, gravity: fillMode ? .resizeAspectFill : .resizeAspect, onLayer: { layer in
                 DispatchQueue.main.async {
                     if pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() {
                         let src = AVPictureInPictureController.ContentSource(playerLayer: layer)
@@ -549,14 +573,21 @@ struct PlayerScreen: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
             if WallPrefs.shared.autoLandscape { PlayerOrientation.set(.landscape) }
+            setupRemoteCommands()
+            updateNowPlaying()
             scheduleHide()
         }
         .onDisappear {
             hideTask?.cancel()
             hudTask?.cancel()
+            UIApplication.shared.isIdleTimerDisabled = false
+            teardownRemoteCommands()
             if WallPrefs.shared.autoLandscape { PlayerOrientation.set(.portrait) }
         }
+        .onChange(of: model.currentTime) { _, _ in updateNowPlaying() }
+        .onChange(of: model.isPlaying) { _, _ in updateNowPlaying() }
     }
 
     // MARK: 手势层
@@ -705,6 +736,21 @@ struct PlayerScreen: View {
                     .lineLimit(1)
             }
             Spacer()
+            Button {
+                fillMode.toggle()
+                flashHUD(fillMode ? "画面填充" : "适应屏幕", icon: "aspectratio", autoHide: true)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "aspectratio")
+                    Text(fillMode ? "填充" : "适应")
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
             if pipController != nil {
                 Button {
                     if let c = pipController {
@@ -782,24 +828,50 @@ struct PlayerScreen: View {
     }
 
     private var centerButton: some View {
-        Button {
-            model.togglePlay()
-            scheduleHide()
-        } label: {
-            ZStack {
-                Circle()
-                    .fill(.ultraThinMaterial)
-                    .frame(width: 72, height: 72)
-                if model.isReady {
-                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(.white)
-                } else {
-                    ProgressView().tint(.white)
+        HStack(spacing: 34) {
+            Button {
+                model.skip(-10)
+                flashHUD("-10s", icon: "gobackward.10", autoHide: true)
+            } label: {
+                Image(systemName: "gobackward.10")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                model.togglePlay()
+                scheduleHide()
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 72, height: 72)
+                    if model.isReady {
+                        Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
                 }
             }
+            .buttonStyle(.plain)
+
+            Button {
+                model.skip(10)
+                flashHUD("+10s", icon: "goforward.10", autoHide: true)
+            } label: {
+                Image(systemName: "goforward.10")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
     private var bottomBar: some View {
@@ -828,10 +900,15 @@ struct PlayerScreen: View {
                     }
                 )
                 .tint(.pink)
-                Text(fmtTime(model.duration))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white)
-                    .frame(width: 52, alignment: .trailing)
+                Button {
+                    showRemaining.toggle()
+                } label: {
+                    Text(showRemaining ? "-\(fmtTime(max(0, model.duration - (dragging ? dragValue : model.currentTime))))" : fmtTime(model.duration))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white)
+                        .frame(width: 56, alignment: .trailing)
+                }
+                .buttonStyle(.plain)
             }
             Text("双击播放/暂停 · 长按 2x 快进 · 左滑亮度 / 右滑音量 · 横滑拖动进度")
                 .font(.system(size: 10))
@@ -887,6 +964,65 @@ struct PlayerScreen: View {
                 withAnimation(.easeInOut(duration: 0.2)) { showControls = false }
             }
         }
+    }
+
+    // MARK: - 锁屏 / 控制中心（Now Playing + 远程控制）
+
+    private func updateNowPlaying() {
+        guard model.duration > 0 || model.isReady else { return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: currentSourceLabel,
+            MPMediaItemPropertyPlaybackDuration: model.duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: model.currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: model.isPlaying ? Double(model.rate) : 0.0
+        ]
+        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.video.rawValue
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func setupRemoteCommands() {
+        let cc = MPRemoteCommandCenter.shared()
+        cc.playCommand.isEnabled = true
+        cc.pauseCommand.isEnabled = true
+        cc.togglePlayPauseCommand.isEnabled = true
+        cc.skipForwardCommand.isEnabled = true
+        cc.skipForwardCommand.preferredIntervals = [10]
+        cc.skipBackwardCommand.isEnabled = true
+        cc.skipBackwardCommand.preferredIntervals = [10]
+        remoteTokens.append(cc.playCommand.addTarget { _ in
+            DispatchQueue.main.async { model.play() }
+            return .success
+        })
+        remoteTokens.append(cc.pauseCommand.addTarget { _ in
+            DispatchQueue.main.async { model.pause() }
+            return .success
+        })
+        remoteTokens.append(cc.togglePlayPauseCommand.addTarget { _ in
+            DispatchQueue.main.async { model.togglePlay() }
+            return .success
+        })
+        remoteTokens.append(cc.skipForwardCommand.addTarget { _ in
+            DispatchQueue.main.async { model.skip(10) }
+            return .success
+        })
+        remoteTokens.append(cc.skipBackwardCommand.addTarget { _ in
+            DispatchQueue.main.async { model.skip(-10) }
+            return .success
+        })
+    }
+
+    private func teardownRemoteCommands() {
+        let cc = MPRemoteCommandCenter.shared()
+        for t in remoteTokens {
+            cc.playCommand.removeTarget(t)
+            cc.pauseCommand.removeTarget(t)
+            cc.togglePlayPauseCommand.removeTarget(t)
+            cc.skipForwardCommand.removeTarget(t)
+            cc.skipBackwardCommand.removeTarget(t)
+        }
+        remoteTokens.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
     private func rateLabel(_ r: Float) -> String {

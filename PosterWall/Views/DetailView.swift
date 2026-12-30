@@ -1,12 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// 影片详情：Emby 风格布局，进入即加载全部信息；预览截图分「影片预览截图 / 官方预览截图」双 Tab 内联展示
+/// 影片详情：竖版高清海报背景（毛玻璃虚化）+ 关键信息；播放入口在海报上，点击内嵌小窗播放
 struct DetailView: View {
     @EnvironmentObject var store: WallStore
     let work: Work
 
-    @State private var side: CoverSide = .landscape
     @State private var showPlaylist = false
     @State private var showFullPlayer = false
     @State private var showTrailer = false
@@ -19,19 +18,23 @@ struct DetailView: View {
     @StateObject private var trailerModel = PlayerModel()
     @State private var inlinePlaying = false
     @State private var currentSource = 0
+    @ObservedObject private var history = PlaybackHistory.shared
 
     @State private var shots = ShotSet()
     @State private var shotsLoading = false
     @State private var shotTab = 0
+    @State private var synopsisExpanded = false
 
     private var detail: WorkDetail? { store.detail[work.k] }
-    private var tier: CoverTier { WallPrefs.shared.tier }
-    private var coverURLs: [URL] {
-        APIClient.shared.coverCandidates(work, covers: store.covers, tier: tier, side: side)
+
+    private var posterURLs: [URL] {
+        APIClient.shared.coverCandidates(work, covers: store.covers, tier: .quality, side: .portrait)
     }
+
     private var tags: [String] {
         work.g.split(separator: "|").map(String.init).filter { !$0.isEmpty }
     }
+
     private var cast: [String] {
         var out: [String] = []
         for n in store.actorNames(work) where !n.isEmpty && !out.contains(n) { out.append(n) }
@@ -40,25 +43,32 @@ struct DetailView: View {
         }
         return out
     }
+
     private var currentShotImages: [UIImage] {
         shotTab == 0 ? shots.movie : shots.official
     }
 
+    private var lastRecord: PlaybackRecord? {
+        history.record(for: work.k)
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                backdrop
-                titleBlock
-                actionRow
-                factsBlock
-                genresBlock
-                synopsisBlock
-                castBlock
-                shotsBlock
-                versionsBlock
-                linksBlock
+        ZStack(alignment: .top) {
+            backgroundPoster
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    mediaBlock
+                    titleBlock
+                    actionRow
+                    keyInfoCard
+                    genresBlock
+                    synopsisBlock
+                    castBlock
+                    shotsBlock
+                }
+                .padding(.top, 8)
+                .padding(.bottom, 60)
             }
-            .padding(.bottom, 110)
         }
         .navigationTitle(work.k)
         .navigationBarTitleDisplayMode(.inline)
@@ -87,6 +97,9 @@ struct DetailView: View {
                 urlCode: work.k
             )
         }
+        .onChange(of: showFullPlayer) { _, open in
+            if !open { persistProgress(force: true) }
+        }
         .fullScreenCover(isPresented: $showTrailer) {
             PlayerScreen(
                 model: trailerModel,
@@ -97,7 +110,7 @@ struct DetailView: View {
                 onClose: { showTrailer = false; trailerModel.pause() }
             )
         }
-        .task {
+        .task(id: work.k) {
             await store.loadDetail()
             detailReady = true
             await store.loadPlayMap()
@@ -106,72 +119,111 @@ struct DetailView: View {
             shotsLoading = false
             if shots.movie.isEmpty && !shots.official.isEmpty { shotTab = 1 }
         }
+        .onDisappear {
+            persistProgress(force: true)
+            player.pause()
+        }
         .alert("已复制", isPresented: $copied) {
             Button("好", role: .cancel) {}
         }
     }
 
-    // MARK: - 顶部大图
+    // MARK: - 背景：高清竖版海报 + 毛玻璃虚化
+
+    private var backgroundPoster: some View {
+        ZStack {
+            Color(.systemBackground)
+            CoverImage(urls: posterURLs, maxPixel: 900)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .blur(radius: 34)
+                .scaleEffect(1.18)
+                .overlay(Color.black.opacity(0.42))
+            LinearGradient(
+                colors: [
+                    Color(.systemBackground).opacity(0.10),
+                    Color(.systemBackground).opacity(0.55),
+                    Color(.systemBackground).opacity(0.94)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea()
+    }
+
+    // MARK: - 海报 / 内嵌播放
 
     @ViewBuilder
-    private var backdrop: some View {
+    private var mediaBlock: some View {
         if inlinePlaying {
             InlinePlayerView(
                 model: player,
-                onToggleFullscreen: { showFullPlayer = true },
+                onToggleFullscreen: {
+                    persistProgress(force: true)
+                    showFullPlayer = true
+                },
                 onClose: {
+                    persistProgress(force: true)
                     inlinePlaying = false
                     player.pause()
                 },
                 onRetry: { playSource(currentSource) }
             )
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.14), lineWidth: 0.8))
+            .padding(.horizontal, 16)
         } else {
-            coverBackdrop
+            posterCard
         }
     }
 
-    private var coverBackdrop: some View {
-        ZStack(alignment: .bottom) {
-            ZStack(alignment: .bottomTrailing) {
-                CoverImage(urls: coverURLs, showProgress: true, fit: true, maxPixel: 1100)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 280)
-                    .background(Color(.secondarySystemBackground))
-                    .clipped()
-                    .overlay {
-                        if !playList.isEmpty {
-                            Button { startInlinePlay() } label: {
-                                ZStack {
-                                    Circle().fill(.ultraThinMaterial).frame(width: 66, height: 66)
-                                    Image(systemName: "play.fill")
-                                        .font(.title2.weight(.bold))
-                                        .foregroundStyle(.white)
-                                        .offset(x: 2)
-                                }
-                                .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
-                            }
-                            .buttonStyle(.plain)
+    private var posterCard: some View {
+        HStack {
+            Spacer(minLength: 0)
+            ZStack {
+                CoverImage(urls: posterURLs, showProgress: true, fit: true, maxPixel: 1000)
+                    .frame(width: 226, height: 339)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(.white.opacity(0.20), lineWidth: 1)
+                    .frame(width: 226, height: 339)
+                if !playList.isEmpty {
+                    Button { startInlinePlay() } label: {
+                        ZStack {
+                            Circle().fill(.ultraThinMaterial).frame(width: 64, height: 64)
+                            Image(systemName: "play.fill")
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .offset(x: 2)
                         }
+                        .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
                     }
-                Button {
-                    side = (side == .landscape) ? .portrait : .landscape
-                } label: {
-                    Label(side == .landscape ? "竖版" : "横版", systemImage: "rectangle.3.group")
-                        .font(.caption)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
+                    .buttonStyle(.plain)
+                } else if !detailReady {
+                    ProgressView().tint(.white).padding(10).background(.ultraThinMaterial, in: Circle())
                 }
-                .padding(12)
+                if let rec = lastRecord, rec.progress > 5, rec.fraction < 0.97 {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 5) {
+                            Image(systemName: "clock.arrow.circlepath").font(.system(size: 9, weight: .bold))
+                            Text("上次看到 \(fmtTime(rec.progress))").font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.bottom, 10)
+                    }
+                }
             }
-            LinearGradient(
-                colors: [Color(.systemBackground).opacity(0), Color(.systemBackground).opacity(0.85), Color(.systemBackground)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 70)
-            .allowsHitTesting(false)
+            .frame(width: 226, height: 339)
+            .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 16)
     }
 
     // MARK: - 标题与评分
@@ -187,21 +239,17 @@ struct DetailView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ratingLine
+            HStack(spacing: 8) {
+                Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow)
+                Text(String(format: "%.2f", work.s)).font(.subheadline.weight(.semibold))
+                Text("\(work.n) 人评分").font(.caption).foregroundStyle(.secondary)
+                if !work.r.isEmpty { badge(work.r, color: .pink) }
+                if !work.st.isEmpty { badge(statusLabel(work.st), color: .secondary) }
+                Spacer()
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
-    }
-
-    private var ratingLine: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow)
-            Text(String(format: "%.2f", work.s)).font(.subheadline.weight(.semibold))
-            Text("\(work.n) 人评分").font(.caption).foregroundStyle(.secondary)
-            if !work.r.isEmpty { badge(work.r, color: .pink) }
-            if !work.st.isEmpty { badge(statusLabel(work.st), color: .secondary) }
-            Spacer()
-        }
     }
 
     private func badge(_ text: String, color: Color) -> some View {
@@ -209,11 +257,11 @@ struct DetailView: View {
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(color.opacity(0.15), in: Capsule())
+            .background(color.opacity(0.16), in: Capsule())
             .foregroundStyle(color)
     }
 
-    // MARK: - 操作按钮
+    // MARK: - 操作按钮（玻璃圆形）
 
     private var actionRow: some View {
         HStack(spacing: 10) {
@@ -238,12 +286,13 @@ struct DetailView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(color)
                 .frame(width: 42, height: 42)
-                .background(.thinMaterial, in: Circle())
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - 信息表（磨砂卡片）
+    // MARK: - 关键信息（玻璃卡片，仅展示观看所需信息）
 
     private var factItems: [(String, String)] {
         var out: [(String, String)] = []
@@ -254,43 +303,43 @@ struct DetailView: View {
         if let d = detail, !d.dir.isEmpty { out.append(("导演", d.dir)) }
         if let d = detail, !d.ser.isEmpty { out.append(("系列", d.ser)) }
         if work.z > 0 { out.append(("大小", String(format: "%.1f GB", work.z))) }
-        if let d = detail, !d.sub.isEmpty { out.append(("字幕", d.sub)) }
         return out
     }
 
-    @ViewBuilder
-    private var factsBlock: some View {
+    private var keyInfoCard: some View {
         let items = factItems
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("信息").font(.headline)
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
-                    alignment: .leading,
-                    spacing: 12
-                ) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.0).font(.caption2).foregroundStyle(.secondary)
-                            Text(item.1)
-                                .font(.subheadline)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("关键信息").font(.subheadline.weight(.semibold))
+            LazyVGrid(
+                columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+                alignment: .leading,
+                spacing: 12
+            ) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.0).font(.caption2).foregroundStyle(.secondary)
+                        Text(item.1)
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(14)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
-            .padding(.horizontal, 16)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+        .padding(.horizontal, 16)
     }
+
+    // MARK: - 题材
 
     @ViewBuilder
     private var genresBlock: some View {
         if !tags.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("题材").font(.headline)
+                Text("题材").font(.subheadline.weight(.semibold))
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(Array(tags.enumerated()), id: \.offset) { _, t in
@@ -298,7 +347,8 @@ struct DetailView: View {
                                 .font(.caption)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(.thinMaterial, in: Capsule())
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
                         }
                     }
                 }
@@ -313,14 +363,26 @@ struct DetailView: View {
     private var synopsisBlock: some View {
         if let d = detail, !d.p.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("简介").font(.headline)
+                Text("简介").font(.subheadline.weight(.semibold))
                 Text(d.p)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineSpacing(4)
+                    .lineLimit(synopsisExpanded ? nil : 5)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if d.p.count > 120 {
+                    Button(synopsisExpanded ? "收起" : "展开全部") {
+                        withAnimation(.easeInOut(duration: 0.2)) { synopsisExpanded.toggle() }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.pink)
+                }
             }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
             .padding(.horizontal, 16)
         } else if !detailReady {
             HStack(spacing: 8) {
@@ -337,7 +399,7 @@ struct DetailView: View {
     private var castBlock: some View {
         if !cast.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("演员").font(.headline)
+                Text("演员").font(.subheadline.weight(.semibold))
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(Array(cast.enumerated()), id: \.offset) { _, n in
@@ -345,7 +407,8 @@ struct DetailView: View {
                                 .font(.caption)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(.thinMaterial, in: Capsule())
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
                         }
                     }
                 }
@@ -354,11 +417,14 @@ struct DetailView: View {
         }
     }
 
-    // MARK: - 预览截图（双 Tab + 网格内联）
+    // MARK: - 预览截图（双 Tab + 单行横向滑动）
 
     private var shotsBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("预览截图").font(.headline)
+            HStack {
+                Text("预览截图").font(.subheadline.weight(.semibold))
+                Spacer()
+            }
             HStack(spacing: 8) {
                 shotTabButton(0, title: "影片截图", count: shots.movie.count)
                 shotTabButton(1, title: "官方截图", count: shots.official.count)
@@ -388,7 +454,7 @@ struct DetailView: View {
                                     .resizable()
                                     .scaledToFill()
                                     .frame(width: 170, height: 100)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
                                     .clipped()
                             }
                             .buttonStyle(.plain)
@@ -398,6 +464,10 @@ struct DetailView: View {
                 }
             }
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
         .padding(.horizontal, 16)
     }
 
@@ -411,9 +481,9 @@ struct DetailView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(shotTab == idx ? Color.pink.opacity(0.18) : Color.clear, in: Capsule())
+            .background(shotTab == idx ? Color.pink.opacity(0.22) : Color.clear, in: Capsule())
             .foregroundStyle(shotTab == idx ? Color.pink : Color.secondary)
-            .background(.thinMaterial, in: Capsule())
+            .background(.ultraThinMaterial, in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -428,111 +498,14 @@ struct DetailView: View {
         )
     }
 
-    // MARK: - 资源版本
+    // MARK: - 播放逻辑
 
-    @ViewBuilder
-    private var versionsBlock: some View {
-        if let d = detail, !d.vs.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("资源版本（\(d.vs.count)）").font(.headline)
-                ForEach(Array(d.vs.enumerated()), id: \.offset) { _, row in
-                    versionRow(row)
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-    }
-
-    private func versionRow(_ row: VersionRow) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Text(row.model.isEmpty ? "资源" : row.model)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.pink.opacity(0.16), in: Capsule())
-                    .foregroundStyle(.pink)
-                Text([row.res, row.version].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption)
-                Spacer()
-                Text(sizeText(row.size)).font(.caption2).foregroundStyle(.secondary)
-            }
-            if !row.ed2k.isEmpty {
-                HStack {
-                    Text(row.ed2k)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    Button("复制 ed2k") {
-                        UIPasteboard.general.string = row.ed2k
-                        copied = true
-                    }
-                    .font(.caption2)
-                }
-            }
-        }
-        .padding(10)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private func sizeText(_ s: String) -> String {
-        if s.isEmpty { return "" }
-        if s.contains("G") || s.contains("M") { return s }
-        return s + " GB"
-    }
-
-    // MARK: - 外链
-
-    private var linksBlock: some View {
-        HStack(spacing: 12) {
-            if let d = detail, !d.jd.isEmpty, let u = URL(string: d.jd) {
-                linkChip("JavDB", u)
-            }
-            if let u = URL(string: "https://www.javbus.com/" + work.k) {
-                linkChip("JavBus", u)
-            }
-            if !jtSlug(work.k).isEmpty, let u = URL(string: "https://javtrailers.com/video/" + jtSlug(work.k)) {
-                linkChip("JavTrailers", u)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 16)
-    }
-
-    private func linkChip(_ title: String, _ url: URL) -> some View {
-        Link(destination: url) {
-            Text(title)
-                .font(.caption)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.thinMaterial, in: Capsule())
-        }
-    }
-
-    // MARK: - 逻辑
-
-    private func statusLabel(_ st: String) -> String {
-        switch st {
+    private var statusLabel: String {
+        switch work.st {
         case "ok": return "已入库"
         case "mid": return "离线中"
         default: return "未离线"
         }
-    }
-
-    private func jtSlug(_ code: String) -> String {
-        let m = try? NSRegularExpression(pattern: "^([A-Za-z]+)-?(\\d+)$")
-        let ns = code as NSString
-        guard let match = m?.firstMatch(in: code, range: NSRange(location: 0, length: ns.length)),
-              match.numberOfRanges >= 3 else { return "" }
-        let letters = ns.substring(with: match.range(at: 1)).uppercased()
-        let digits = ns.substring(with: match.range(at: 2))
-        let num = digits.count >= 5 ? digits : String(repeating: "0", count: 5 - digits.count) + digits
-        var r = letters.lowercased() + num
-        if letters == "ABF" { r = "118" + r }
-        else if letters.count >= 5 { r = "1" + r }
-        return r
     }
 
     private var playList: [PlaySource] {
@@ -540,18 +513,50 @@ struct DetailView: View {
     }
 
     private func startInlinePlay() {
-        guard let first = playList.first,
-              let u = APIClient.shared.streamURL(work.k, index: first.id) else { return }
-        currentSource = first.id
-        player.load(u)
+        let sources = playList
+        guard let first = sources.first else { return }
+        var src = first.id
+        var start = 0.0
+        if let rec = lastRecord, sources.contains(where: { $0.id == rec.sourceIndex }) {
+            src = rec.sourceIndex
+            if rec.progress > 5 && (rec.duration <= 0 || rec.progress < rec.duration - 8) {
+                start = rec.progress
+            }
+        }
+        currentSource = src
+        guard let u = APIClient.shared.streamURL(work.k, index: src) else { return }
+        let code = work.k
+        let title = work.title
+        player.onProgress = { t, d in
+            PlaybackHistory.shared.update(code: code, title: title, progress: t, duration: d, source: src)
+        }
+        PlaybackHistory.shared.update(code: code, title: title, progress: start, duration: lastRecord?.duration ?? 0, source: src, force: true)
+        player.load(u, startAt: start)
         inlinePlaying = true
     }
 
     private func playSource(_ id: Int) {
         currentSource = id
-        if let u = APIClient.shared.streamURL(work.k, index: id) {
-            player.load(u)
+        guard let u = APIClient.shared.streamURL(work.k, index: id) else { return }
+        let code = work.k
+        let title = work.title
+        player.onProgress = { t, d in
+            PlaybackHistory.shared.update(code: code, title: title, progress: t, duration: d, source: id)
         }
+        PlaybackHistory.shared.update(code: code, title: title, progress: 0, duration: 0, source: id, force: true)
+        player.load(u, startAt: 0)
+    }
+
+    private func persistProgress(force: Bool = false) {
+        guard player.duration > 0 || player.currentTime > 0 else { return }
+        PlaybackHistory.shared.update(
+            code: work.k,
+            title: work.title,
+            progress: player.currentTime,
+            duration: player.duration,
+            source: currentSource,
+            force: force
+        )
     }
 
     private func openTrailer() {

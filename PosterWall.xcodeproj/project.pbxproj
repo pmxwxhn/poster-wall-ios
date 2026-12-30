@@ -6,6 +6,7 @@
 	objectVersion = 56;
 	objects = {
 	/* Begin PBXBuildFile section */
+		26A6A0375F619A3FECDD09A5 /* PlaybackHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DFBCF14358DAD66768A0860 /* PlaybackHistory.swift */; };
 		DFFD2E066BC7440A1C7A0891 /* ShotLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B8AAF02EFB13786DE7AE203 /* ShotLoader.swift */; };
 		4353BC6D96D215300CBE2A42 /* AccountSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38FF4BB25295D715194384F5 /* AccountSheet.swift */; };
 		FCD43DA422B9D344D6973CE8 /* WallPrefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C8520022D50ED58E3B34F3D /* WallPrefs.swift */; };
@@ -30,6 +31,7 @@
 		0D385082F35377E522A4970D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8488953D4F1AE88CBC64415C /* Assets.xcassets */; };
 	/* End PBXBuildFile section */
 	/* Begin PBXFileReference section */
+		3DFBCF14358DAD66768A0860 /* PlaybackHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackHistory.swift; sourceTree = "<group>"; };
 		9B8AAF02EFB13786DE7AE203 /* ShotLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShotLoader.swift; sourceTree = "<group>"; };
 		38FF4BB25295D715194384F5 /* AccountSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSheet.swift; sourceTree = "<group>"; };
 		7C8520022D50ED58E3B34F3D /* WallPrefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallPrefs.swift; sourceTree = "<group>"; };
@@ -93,6 +95,7 @@
 				FEB6C080F61C5C13F6CDEBC0 /* Models.swift */,
 				5D8489DD9576B3B75327EEEC /* WallStore.swift */,
 				AEA3253EF142FBC4D3BC2934 /* ThemeManager.swift */,
+				3DFBCF14358DAD66768A0860 /* PlaybackHistory.swift */,
 				9B8AAF02EFB13786DE7AE203 /* ShotLoader.swift */,
 				7C8520022D50ED58E3B34F3D /* WallPrefs.swift */,
 			);
@@ -208,6 +211,7 @@
 				87371DC2F5AEEB6E9F25B159 /* WallGridView.swift in Sources */,
 				72F48F7171A41BBD5E04DDE9 /* OnboardingView.swift in Sources */,
 				50BD03C7BDA62AEF127B59A8 /* ThemeManager.swift in Sources */,
+				26A6A0375F619A3FECDD09A5 /* PlaybackHistory.swift in Sources */,
 				DFFD2E066BC7440A1C7A0891 /* ShotLoader.swift in Sources */,
 				4353BC6D96D215300CBE2A42 /* AccountSheet.swift in Sources */,
 				FCD43DA422B9D344D6973CE8 /* WallPrefs.swift in Sources */,
@@ -270,7 +274,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PosterWall/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -288,7 +292,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PosterWall/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
