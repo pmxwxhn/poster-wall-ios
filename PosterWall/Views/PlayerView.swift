@@ -298,6 +298,7 @@ final class PlayerModel: ObservableObject {
     /// 播放进度回调（t, duration），详情页用于写入「继续播放」记录
     var onProgress: ((Double, Double) -> Void)?
     private var pendingStart: Double = 0
+    private var lastPlayRequest: (code: String, source: PlaySource)?
     private var nativeWatchdog: Timer?
     /// 当前是否 NAS HLS 分段会话（event playlist 按需生成）
     private var hlsMode = false
