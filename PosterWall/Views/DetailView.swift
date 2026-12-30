@@ -180,25 +180,35 @@ struct DetailView: View {
     @ViewBuilder
     private func mediaBlock(width: CGFloat) -> some View {
         if inlinePlaying {
-            InlinePlayerView(
-                model: player,
-                subtitles: inlineSubs,
-                onToggleFullscreen: {
-                    persistProgress(force: true)
-                    showFullPlayer = true
-                },
-                onClose: {
-                    persistProgress(force: true)
-                    inlinePlaying = false
-                    player.pause()
-                },
-                onRetry: { playSource(currentSource) }
-            )
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .frame(width: width)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.14), lineWidth: 0.8))
-            .padding(.horizontal, 16)
+            if showFullPlayer {
+                // 全屏播放时让内嵌图层让位，关闭全屏后重新挂载解码图层（设备端解码图层只能挂在一个宿主上）
+                Color.black
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .frame(width: width)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.14), lineWidth: 0.8))
+                    .padding(.horizontal, 16)
+            } else {
+                InlinePlayerView(
+                    model: player,
+                    subtitles: inlineSubs,
+                    onToggleFullscreen: {
+                        persistProgress(force: true)
+                        showFullPlayer = true
+                    },
+                    onClose: {
+                        persistProgress(force: true)
+                        inlinePlaying = false
+                        player.pause()
+                    },
+                    onRetry: { playSource(currentSource) }
+                )
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .frame(width: width)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.14), lineWidth: 0.8))
+                .padding(.horizontal, 16)
+            }
         } else {
             posterCard(width: width)
         }
@@ -716,8 +726,7 @@ struct DetailView: View {
                 start = rec.progress
             }
         }
-        guard let srcObj = sources.first(where: { $0.id == src }),
-              let u = APIClient.shared.playbackURL(work.k, source: srcObj) else { return }
+        guard let srcObj = sources.first(where: { $0.id == src }) else { return }
         currentSource = src
         let code = work.k
         let title = work.title
@@ -726,13 +735,12 @@ struct DetailView: View {
         }
         PlaybackHistory.shared.update(code: code, title: title, progress: start, duration: lastRecord?.duration ?? 0, source: src, force: true)
         loadInlineSubtitle(srcObj)
-        player.load(u, startAt: start)
+        player.loadPlay(code: code, source: srcObj, startAt: start)
         inlinePlaying = true
     }
 
     private func playSource(_ id: Int) {
-        guard let srcObj = playList.first(where: { $0.id == id }),
-              let u = APIClient.shared.playbackURL(work.k, source: srcObj) else { return }
+        guard let srcObj = playList.first(where: { $0.id == id }) else { return }
         currentSource = id
         let code = work.k
         let title = work.title
@@ -741,7 +749,7 @@ struct DetailView: View {
         }
         PlaybackHistory.shared.update(code: code, title: title, progress: 0, duration: 0, source: id, force: true)
         loadInlineSubtitle(srcObj)
-        player.load(u, startAt: 0)
+        player.loadPlay(code: code, source: srcObj, startAt: 0)
     }
 
     private func persistProgress(force: Bool = false) {

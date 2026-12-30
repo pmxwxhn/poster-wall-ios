@@ -6,6 +6,7 @@
 	objectVersion = 56;
 	objects = {
 	/* Begin PBXBuildFile section */
+		7BB4DF43BB65CB3EEEC6BCB8 /* MkvPlayerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A9BAF8AF8AE00314F2F3BEC /* MkvPlayerEngine.swift */; };
 		8CEB560037921CD3A484A21A /* FilterResultsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B5C6168656130173A593299 /* FilterResultsView.swift */; };
 		D5BC06BD8188AE84B0636F00 /* SubtitleStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 915685AFF13DFB76D315D333 /* SubtitleStore.swift */; };
 		26A6A0375F619A3FECDD09A5 /* PlaybackHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DFBCF14358DAD66768A0860 /* PlaybackHistory.swift */; };
@@ -33,6 +34,7 @@
 		0D385082F35377E522A4970D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8488953D4F1AE88CBC64415C /* Assets.xcassets */; };
 	/* End PBXBuildFile section */
 	/* Begin PBXFileReference section */
+		7A9BAF8AF8AE00314F2F3BEC /* MkvPlayerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MkvPlayerEngine.swift; sourceTree = "<group>"; };
 		3B5C6168656130173A593299 /* FilterResultsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterResultsView.swift; sourceTree = "<group>"; };
 		915685AFF13DFB76D315D333 /* SubtitleStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleStore.swift; sourceTree = "<group>"; };
 		3DFBCF14358DAD66768A0860 /* PlaybackHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackHistory.swift; sourceTree = "<group>"; };
@@ -99,6 +101,7 @@
 				FEB6C080F61C5C13F6CDEBC0 /* Models.swift */,
 				5D8489DD9576B3B75327EEEC /* WallStore.swift */,
 				AEA3253EF142FBC4D3BC2934 /* ThemeManager.swift */,
+				7A9BAF8AF8AE00314F2F3BEC /* MkvPlayerEngine.swift */,
 				915685AFF13DFB76D315D333 /* SubtitleStore.swift */,
 				3DFBCF14358DAD66768A0860 /* PlaybackHistory.swift */,
 				9B8AAF02EFB13786DE7AE203 /* ShotLoader.swift */,
@@ -218,6 +221,7 @@
 				72F48F7171A41BBD5E04DDE9 /* OnboardingView.swift in Sources */,
 				8CEB560037921CD3A484A21A /* FilterResultsView.swift in Sources */,
 				50BD03C7BDA62AEF127B59A8 /* ThemeManager.swift in Sources */,
+				7BB4DF43BB65CB3EEEC6BCB8 /* MkvPlayerEngine.swift in Sources */,
 				D5BC06BD8188AE84B0636F00 /* SubtitleStore.swift in Sources */,
 				26A6A0375F619A3FECDD09A5 /* PlaybackHistory.swift in Sources */,
 				DFFD2E066BC7440A1C7A0891 /* ShotLoader.swift in Sources */,
@@ -282,7 +286,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PosterWall/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -300,7 +304,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PosterWall/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;

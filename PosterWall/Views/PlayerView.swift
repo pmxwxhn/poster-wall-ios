@@ -280,6 +280,8 @@ enum PlayerSystemUI {
 
 final class PlayerModel: ObservableObject {
     let player = AVPlayer()
+    /// 设备端 MKV 解码引擎（VideoToolbox 硬解，不经过 NAS 转封装）
+    let mkv = MkvPlayerEngine()
 
     @Published var isPlaying = false
     @Published var isReady = false
@@ -287,10 +289,16 @@ final class PlayerModel: ObservableObject {
     @Published var duration: Double = 0
     @Published var errorText: String = ""
     @Published var rate: Float = 1.0
+    @Published var isNative = false
+
+    /// 当前是否处于设备端解码模式；是则视图挂 MkvPlayerEngine 的 sample buffer 图层
+    var nativeLayer: AVSampleBufferDisplayLayer? { isNative ? mkv.displayLayer : nil }
 
     /// 播放进度回调（t, duration），详情页用于写入「继续播放」记录
     var onProgress: ((Double, Double) -> Void)?
     private var pendingStart: Double = 0
+    private var nativeFallbackURL: URL?
+    private var lastPlayRequest: (code: String, source: PlaySource)?
 
     private var loader: StreamResourceLoader?
     private var timeObserver: Any?
@@ -315,6 +323,83 @@ final class PlayerModel: ObservableObject {
     private var usingProxy = false
     private var proxyFallbackTried = false
 
+    /// 按片源选择播放路径：MKV 走设备端解码（VideoToolbox 硬解），其余走 AVPlayer（MP4 直连 / HLS 兜底）
+    func loadPlay(code: String, source: PlaySource, startAt: Double = 0) {
+        lastPlayRequest = (code, source)
+        let start = max(0, startAt)
+        let ext = source.ext.lowercased()
+        if ext == "mkv", let raw = APIClient.shared.streamURL(code, index: source.id) {
+            let hls = APIClient.shared.playbackURL(code, source: source)
+            startNative(raw: raw, hlsFallback: hls, startAt: start)
+            return
+        }
+        guard let u = APIClient.shared.playbackURL(code, source: source) else {
+            errorText = "无法获取播放地址"
+            return
+        }
+        isNative = false
+        load(u, startAt: start)
+    }
+
+    func retry() {
+        if let req = lastPlayRequest {
+            loadPlay(code: req.code, source: req.source, startAt: 0)
+            return
+        }
+        if let orig = originalURL {
+            proxyFallbackTried = false
+            startLoad(orig, proxy: true)
+        }
+    }
+
+    private func startNative(raw: URL, hlsFallback: URL?, startAt: Double) {
+        errorText = ""
+        isReady = false
+        isPlaying = false
+        currentTime = 0
+        duration = 0
+        pendingStart = startAt
+        cleanup()
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        isNative = true
+        nativeFallbackURL = hlsFallback
+        mkv.onReady = { [weak self] d in
+            guard let self = self else { return }
+            self.isReady = true
+            self.duration = d
+            self.errorText = ""
+            self.currentTime = self.pendingStart
+        }
+        mkv.onTime = { [weak self] t in
+            guard let self = self else { return }
+            self.currentTime = t
+            if let cb = self.onProgress { cb(t, self.duration) }
+        }
+        mkv.onPlaying = { [weak self] p in
+            self?.isPlaying = p
+        }
+        mkv.onEnded = { [weak self] in
+            guard let self = self else { return }
+            self.isPlaying = false
+            if self.duration > 0 { self.currentTime = self.duration }
+        }
+        mkv.onError = { [weak self] msg in
+            guard let self = self else { return }
+            // 设备端解码失败（如不支持的编码/无参数集）时自动回退 NAS HLS 转封装
+            if let fb = self.nativeFallbackURL {
+                self.nativeFallbackURL = nil
+                let at = self.currentTime > 1 ? self.currentTime : self.pendingStart
+                self.isNative = false
+                self.mkv.stop()
+                self.load(fb, startAt: at)
+            } else {
+                self.errorText = msg
+            }
+        }
+        mkv.prepare(url: raw, startAt: startAt, autoplay: true, rate: rate)
+    }
+
     func load(_ url: URL, startAt: Double = 0) {
         originalURL = url
         proxyFallbackTried = false
@@ -328,6 +413,7 @@ final class PlayerModel: ObservableObject {
         currentTime = 0
         duration = 0
         cleanup()
+        isNative = false
         usingProxy = proxy
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -415,15 +501,28 @@ final class PlayerModel: ObservableObject {
         if let e = endObs { NotificationCenter.default.removeObserver(e); endObs = nil }
         loader?.shutdown()
         loader = nil
+        isNative = false
+        nativeFallbackURL = nil
+        mkv.stop()
     }
 
     func togglePlay() {
+        if isNative {
+            if isPlaying { mkv.pause() } else { mkv.play() }
+            return
+        }
         if isPlaying { player.pause() } else { player.playImmediately(atRate: rate) }
     }
 
-    func play() { player.playImmediately(atRate: rate) }
+    func play() {
+        if isNative { mkv.play(); return }
+        player.playImmediately(atRate: rate)
+    }
 
-    func pause() { player.pause() }
+    func pause() {
+        if isNative { mkv.pause(); return }
+        player.pause()
+    }
 
     func skip(_ delta: Double) {
         seek(to: currentTime + delta)
@@ -431,6 +530,11 @@ final class PlayerModel: ObservableObject {
 
     func seek(to seconds: Double) {
         let target = min(max(0, seconds), max(duration, 0))
+        if isNative {
+            currentTime = target
+            mkv.seek(to: target)
+            return
+        }
         let t = CMTime(seconds: target, preferredTimescale: 600)
         player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = target
@@ -438,6 +542,7 @@ final class PlayerModel: ObservableObject {
 
     func setRate(_ r: Float) {
         rate = r
+        if isNative { mkv.setRate(r); return }
         if isPlaying { player.playImmediately(atRate: r) }
     }
 }
@@ -467,6 +572,51 @@ struct VideoLayerView: UIViewRepresentable {
         if uiView.playerLayer.player !== player { uiView.playerLayer.player = player }
         if uiView.playerLayer.videoGravity != gravity { uiView.playerLayer.videoGravity = gravity }
         onLayer?(uiView.playerLayer)
+    }
+}
+
+// MARK: - 设备端解码图层
+
+final class NativeHostView: UIView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for l in layer.sublayers ?? [] where l is AVSampleBufferDisplayLayer {
+            l.frame = bounds
+        }
+    }
+}
+
+struct NativeVideoSurface: UIViewRepresentable {
+    let layer: AVSampleBufferDisplayLayer
+
+    func makeUIView(context: Context) -> NativeHostView {
+        let v = NativeHostView()
+        v.backgroundColor = .black
+        layer.videoGravity = .resizeAspect
+        layer.frame = v.bounds
+        v.layer.addSublayer(layer)
+        return v
+    }
+
+    func updateUIView(_ uiView: NativeHostView, context: Context) {
+        if layer.superlayer !== uiView.layer {
+            uiView.layer.addSublayer(layer)
+        }
+        layer.frame = uiView.bounds
+    }
+}
+
+struct PlayerVideoSurface: View {
+    @ObservedObject var model: PlayerModel
+    var gravity: AVLayerVideoGravity = .resizeAspect
+    var onLayer: ((AVPlayerLayer) -> Void)? = nil
+
+    var body: some View {
+        if let layer = model.nativeLayer {
+            NativeVideoSurface(layer: layer)
+        } else {
+            VideoLayerView(player: model.player, gravity: gravity, onLayer: onLayer)
+        }
     }
 }
 
@@ -510,7 +660,7 @@ struct InlinePlayerView: View {
     var body: some View {
         ZStack {
             Color.black
-            VideoLayerView(player: model.player)
+            PlayerVideoSurface(model: model)
             if model.errorText.isEmpty {
                 if let cue = subtitles.cue(at: model.currentTime), !cue.isEmpty {
                     VStack {
@@ -709,7 +859,7 @@ struct PlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VideoLayerView(player: model.player, onLayer: { layer in
+            PlayerVideoSurface(model: model, onLayer: { layer in
                 DispatchQueue.main.async {
                     if pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() {
                         let src = AVPictureInPictureController.ContentSource(playerLayer: layer)
@@ -1137,14 +1287,7 @@ struct PlayerScreen: View {
                 .padding(.horizontal, 30)
             HStack(spacing: 12) {
                 Button("重试") {
-                    if !urlCode.isEmpty {
-                        if let s = sources.first(where: { $0.id == currentSource }),
-                           let u = APIClient.shared.playbackURL(urlCode, source: s) {
-                            model.load(u)
-                        } else if let u = APIClient.shared.streamURL(urlCode, index: currentSource) {
-                            model.load(u)
-                        }
-                    }
+                    model.retry()
                 }
                 .buttonStyle(.borderedProminent).tint(.pink)
                 Button("关闭") { onClose() }

@@ -7,6 +7,17 @@
 
 ## V0.0.9 — 2026-12-30
 
+### 变更（build 17 · 设备端解码 MKV，减轻 NAS 负担）
+- **NAS 侧 HLS 限速**：实测全速转封装单个任务占 84% CPU 且把整部片的分段写进容器根分区。现改为 `-readrate 2` 节流、临时分段迁到 `/app/data/wall/hls_tmp`（挂在 100G 空闲的 /vol2）、并发上限 1、空闲 10 分钟回收；该链路只作设备端解码失败时的兜底
+- **iOS 设备端 MKV 播放（新）**：
+  - `MkvByteReader`：HTTP Range 随机读取 + 2MB 分块缓存，不下载整片、不占用 NAS 磁盘/CPU
+  - `MkvParse`：EBML/Matroska 解析（SeekHead / Info / Tracks / Cues / Cluster / SimpleBlock / BlockGroup、lacing），支持 H.264 与 HEVC 视频轨、AAC 音频轨
+  - `MkvCodec`：avcC / hvcC 参数集 → `CMVideoFormatDescription`，AAC AudioSpecificConfig → `CMAudioFormatDescription`
+  - `MkvPlayerEngine`：视频走 `AVSampleBufferDisplayLayer`（VideoToolbox 硬件解码），音频走 `AVSampleBufferAudioRenderer`，由 `AVSampleBufferRenderSynchronizer` 统一时钟；按簇缓冲节流（最多领先 12 秒），Cues 定位跳转，无 Cues 时按簇扫描；播放/暂停/倍速/±10s/进度条/续播全部复用现有控制层
+  - 选择策略：MKV 源优先设备端解码；遇到不支持的编码（如 AVI/WMV/MPG 或非 AAC 音频）或解码出错时**自动回退 NAS HLS**，不黑屏
+- 版本号 V0.0.9（build 17）
+
+
 ### 新增与调整（build 16 · 继续观看 / 详情交互 / 字幕 / MKV）
 - **继续观看**：主页轮播下按参考样式重做「继续观看」栏目（2 列横图卡片 + 标题 + 年份 + 进度条）；打开详情即记入最近观看，播放进度持续保存；标题与排版对齐参考截图
 - **主页右上角**：原生工具栏按钮改为自绘毛玻璃胶囊按钮条（账号 / 竖版横版切换 / 显示设置 / 筛选），下滑与底栏一起自动隐藏、上滑恢复
