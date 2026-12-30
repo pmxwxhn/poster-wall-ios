@@ -8,7 +8,7 @@ enum CoverLayoutMode: String, CaseIterable, Identifiable {
     var label: String { self == .portrait ? "竖版海报" : "横版大图" }
 }
 
-/// 海报墙显示偏好：卡片样式（竖版/横版大图）、列数、图片质量
+/// 海报墙显示偏好：卡片样式（竖版/横版大图）、列数、图片质量、播放器行为
 final class WallPrefs: ObservableObject {
     static let shared = WallPrefs()
 
@@ -16,11 +16,17 @@ final class WallPrefs: ObservableObject {
     @Published var columns: Int = 0 { didSet { save() } }   // 0 = 自适应
     @Published var imageSaver: Bool = false { didSet { save() } }
 
+    // 播放与调试
+    @Published var autoLandscape: Bool = true { didSet { save() } }
+    @Published var showFPS: Bool = false { didSet { save() } }
+
     private init() {
         let d = UserDefaults.standard
         coverMode = CoverLayoutMode(rawValue: d.string(forKey: "pw.layout.cover") ?? "") ?? .portrait
         columns = d.object(forKey: "pw.layout.cols") as? Int ?? 0
         imageSaver = d.bool(forKey: "pw.image.saver")
+        autoLandscape = d.object(forKey: "pw.play.autolandscape") as? Bool ?? true
+        showFPS = d.bool(forKey: "pw.debug.fps")
     }
 
     func save() {
@@ -28,6 +34,8 @@ final class WallPrefs: ObservableObject {
         d.set(coverMode.rawValue, forKey: "pw.layout.cover")
         d.set(columns, forKey: "pw.layout.cols")
         d.set(imageSaver, forKey: "pw.image.saver")
+        d.set(autoLandscape, forKey: "pw.play.autolandscape")
+        d.set(showFPS, forKey: "pw.debug.fps")
     }
 
     var tier: CoverTier { imageSaver ? .saver : .quality }

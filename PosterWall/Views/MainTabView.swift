@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct TabItem: Identifiable {
     let id: Int
@@ -10,6 +11,7 @@ struct MainTabView: View {
     @EnvironmentObject var store: WallStore
     @ObservedObject private var theme = ThemeManager.shared
     @StateObject private var chrome = ChromeState()
+    @ObservedObject private var prefs = WallPrefs.shared
     @State private var tab = 0
 
     private let items: [TabItem] = [
@@ -28,6 +30,13 @@ struct MainTabView: View {
             }
         }
         .background(background)
+        .overlay(alignment: .topTrailing) {
+            if prefs.showFPS {
+                FPSOverlay()
+                    .padding(.top, 52)
+                    .padding(.trailing, 12)
+            }
+        }
     }
 
     /// iOS 26+：系统原生 Liquid Glass 悬浮标签栏 + 下滑自动收起
@@ -170,5 +179,53 @@ struct GlassTabBar: View {
 
     private var unselectedColor: Color {
         scheme == .dark ? Color.white.opacity(0.62) : Color.black.opacity(0.55)
+    }
+}
+
+
+// MARK: - 实时帧率监控（设置 → 播放 → 显示实时帧率）
+
+final class FPSMonitor: NSObject, ObservableObject {
+    @Published var fps: Int = 60
+    private var link: CADisplayLink?
+    private var count = 0
+    private var last = CACurrentMediaTime()
+
+    init() {
+        let l = CADisplayLink(target: self, selector: #selector(tick))
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    deinit {
+        link?.invalidate()
+    }
+
+    @objc private func tick() {
+        count += 1
+        let now = CACurrentMediaTime()
+        if now - last >= 0.5 {
+            fps = Int(round(Double(count) / (now - last)))
+            count = 0
+            last = now
+        }
+    }
+}
+
+struct FPSOverlay: View {
+    @StateObject private var monitor = FPSMonitor()
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "speedometer")
+                .font(.system(size: 9, weight: .bold))
+            Text("\(monitor.fps) FPS")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+        }
+        .foregroundStyle(monitor.fps >= 55 ? Color.green : (monitor.fps >= 45 ? Color.yellow : Color.red))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.ultraThinMaterial, in: Capsule())
+        .allowsHitTesting(false)
     }
 }

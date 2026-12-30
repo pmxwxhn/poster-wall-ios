@@ -6,22 +6,23 @@ struct WallGridView: View {
     @EnvironmentObject var chrome: ChromeState
     @ObservedObject private var prefs = WallPrefs.shared
     @State private var filters = WallFilters()
+    /// 已计算好的筛选/排序结果，只在条件变化时重算一次（避免每次 body 刷新都对 1.7 万条数据排序）
+    @State private var list: [Work] = []
     @State private var shown = 36
     @State private var showFilters = false
     @State private var showLayout = false
     @State private var showAccount = false
     @State private var navPath = NavigationPath()
+    @State private var recomputeTask: Task<Void, Never>?
 
-    private var list: [Work] { store.filtered(filters) }
+    private let sortChips: [SortMode] = [.votes, .score, .date, .new]
 
     var body: some View {
         NavigationStack(path: $navPath) {
             mainContent
                 .navigationTitle("海报墙")
                 .navigationBarTitleDisplayMode(.inline)
-                .searchable(text: $filters.query, prompt: "番号 / 演员 / 片商 / 标题")
-                .onChange(of: filters) { _, _ in shown = 36 }
-                .onChange(of: prefs.coverMode) { _, _ in shown = 36 }
+                .searchable(text: $filters.query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "番号 / 演员 / 片商 / 标题")
                 .toolbar { wallToolbar }
                 .navigationDestination(for: Work.self) { w in
                     DetailView(work: w)
@@ -30,9 +31,58 @@ struct WallGridView: View {
                 .sheet(isPresented: $showLayout) { LayoutSheet() }
                 .sheet(isPresented: $showAccount) { AccountSheet().environmentObject(store) }
                 .refreshable { await store.load(force: true) }
-                .task { await store.load() }
+                .task {
+                    await store.load()
+                    recompute(immediate: true)
+                }
+                .onAppear {
+                    if list.isEmpty && !store.works.isEmpty { recompute(immediate: true) }
+                }
+                .onChange(of: filters) { _, _ in recompute() }
+                .onChange(of: prefs.coverMode) { _, _ in shown = 36 }
+                .onChange(of: prefs.columns) { _, _ in shown = 36 }
+                .onChange(of: store.works.count) { _, _ in recompute(immediate: true) }
+                .onChange(of: store.fav.count) { _, _ in
+                    if filters.onlyFav { recompute(immediate: true) }
+                }
         }
     }
+
+    // MARK: - 列表计算（异步防抖，不阻塞滑动/输入）
+
+    private func recompute(immediate: Bool = false) {
+        recomputeTask?.cancel()
+        let f = filters
+        recomputeTask = Task { @MainActor in
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 140_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            let out = store.filtered(f)
+            guard !Task.isCancelled else { return }
+            list = out
+            shown = 36
+            prefetch(from: 0, count: 48)
+        }
+    }
+
+    private func prefetch(from start: Int, count: Int) {
+        guard !list.isEmpty else { return }
+        let end = min(list.count, start + count)
+        guard end > start else { return }
+        let side: CoverSide = prefs.coverMode == .landscape ? .landscape : .portrait
+        var urls: [URL] = []
+        urls.reserveCapacity(end - start)
+        let api = APIClient.shared
+        for i in start..<end {
+            if let u = api.coverCandidates(list[i], covers: store.covers, tier: prefs.tier, side: side).first {
+                urls.append(u)
+            }
+        }
+        ImageCache.shared.prefetch(urls, maxPixel: prefs.coverMode == .landscape ? 640 : 460)
+    }
+
+    // MARK: - 主体
 
     private var mainContent: some View {
         Group {
@@ -44,13 +94,16 @@ struct WallGridView: View {
                 wallGrid
             }
         }
-        .background(
-            LinearGradient(
-                colors: [Color.pink.opacity(0.10), Color.purple.opacity(0.06), Color.clear],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        .background(pageBackground)
+    }
+
+    private var pageBackground: some View {
+        LinearGradient(
+            colors: [Color.pink.opacity(0.10), Color.purple.opacity(0.07), Color.clear],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
         )
+        .ignoresSafeArea()
     }
 
     private var loadingView: some View {
@@ -73,24 +126,42 @@ struct WallGridView: View {
 
     private var wallGrid: some View {
         ScrollView {
-            if let err = store.errorMessage, !store.works.isEmpty {
-                errorBanner(err)
-            }
-            LazyVGrid(columns: prefs.gridColumns, spacing: 12) {
-                ForEach(Array(list.prefix(shown)), id: \.k) { w in
-                    cardRow(w)
+            VStack(spacing: 10) {
+                if let err = store.errorMessage, !store.works.isEmpty {
+                    errorBanner(err)
+                }
+                sortBar
+                if filters.hasActiveFilters || !filters.query.isEmpty {
+                    activeChips
+                }
+                LazyVGrid(columns: prefs.gridColumns, spacing: 12) {
+                    ForEach(Array(list.prefix(shown).enumerated()), id: \.offset) { idx, w in
+                        card(w)
+                            .onAppear { onCardAppear(idx) }
+                    }
+                }
+                .padding(.horizontal, 12)
+                if shown < list.count {
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.8)
+                        Text("加载中 \(shown)/\(list.count)").font(.caption).foregroundStyle(.secondary)
+                        Button("加载更多") { loadMore() }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.pink)
+                    }
+                    .padding(.vertical, 12)
+                }
+                if list.isEmpty && !store.works.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").font(.title2).foregroundStyle(.secondary)
+                        Text("没有符合条件的作品").font(.subheadline).foregroundStyle(.secondary)
+                        Button("清空筛选") { resetFilters() }
+                            .font(.caption.weight(.semibold)).foregroundStyle(.pink)
+                    }
+                    .padding(.top, 60)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 24)
-            if shown < list.count {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                    Text("加载中 \(shown)/\(list.count)").font(.caption)
-                    Spacer()
-                }
-            }
+            .padding(.bottom, 28)
         }
         .onScrollGeometryChange(for: CGFloat.self) { geo in
             geo.contentOffset.y
@@ -98,6 +169,96 @@ struct WallGridView: View {
             handleScroll(oldValue, newValue)
         }
         .contentMargins(.bottom, 100, for: .scrollContent)
+        .scrollDismissesKeyboard(.immediately)
+    }
+
+    // MARK: - 排序条与已选筛选 chips
+
+    private var sortBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(sortChips) { s in
+                    let active = filters.sort == s
+                    Button {
+                        filters.sort = s
+                    } label: {
+                        Text(s.label)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .foregroundStyle(active ? Color.white : Color.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background {
+                                Capsule().fill(active ? Color.pink : Color.white.opacity(0.10))
+                            }
+                            .overlay(Capsule().strokeBorder(.white.opacity(active ? 0 : 0.12), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    filters.sort = .rand
+                    recompute()
+                } label: {
+                    Label("随机", systemImage: "shuffle")
+                        .font(.caption)
+                        .foregroundStyle(filters.sort == .rand ? .pink : .secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 4)
+                Text("共 \(list.count) 部")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 4)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+        }
+    }
+
+    private var activeChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if let ai = filters.actor, let a = store.actors[safe: ai] {
+                    filterChip("演员：\(a.n)") { filters.actor = nil }
+                }
+                if !filters.year.isEmpty { filterChip("年份：\(filters.year)") { filters.year = "" } }
+                if !filters.res.isEmpty { filterChip("清晰度：\(filters.res)") { filters.res = "" } }
+                if filters.ver != 0 { filterChip("版本：\(filters.ver == 1 ? "无水印" : "普通")") { filters.ver = 0 } }
+                if !filters.st.isEmpty {
+                    filterChip("状态：\(filters.st == "ok" ? "已入库" : (filters.st == "mid" ? "离线中" : "未离线"))") { filters.st = "" }
+                }
+                if !filters.maker.isEmpty { filterChip("片商：\(filters.maker)") { filters.maker = "" } }
+                if !filters.series.isEmpty { filterChip("系列：\(filters.series)") { filters.series = "" } }
+                if filters.onlyFav { filterChip("仅看收藏") { filters.onlyFav = false } }
+                if !filters.query.isEmpty { filterChip("搜索：\(filters.query)") { filters.query = "" } }
+                Button("清空") { resetFilters() }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.pink)
+                    .padding(.leading, 4)
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    private func filterChip(_ text: String, onRemove: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(text).font(.caption2).lineLimit(1)
+            Button(action: onRemove) {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(Color.pink.opacity(0.16)))
+        .foregroundStyle(.pink)
+    }
+
+    private func resetFilters() {
+        let sort = filters.sort
+        filters = WallFilters(sort: sort)
     }
 
     private func errorBanner(_ err: String) -> some View {
@@ -114,29 +275,36 @@ struct WallGridView: View {
                 .tint(.pink)
         }
         .padding(10)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(RoundedRectangle(cornerRadius: 12).fill(.white.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
         .padding(.horizontal, 12)
         .padding(.top, 6)
     }
 
+    // MARK: - 滚动行为
+
     private func handleScroll(_ oldValue: CGFloat, _ newValue: CGFloat) {
-        if newValue > oldValue + 4 && newValue > 40 {
+        guard abs(newValue - oldValue) > 6 else { return }
+        if newValue > oldValue && newValue > 60 {
             if !chrome.hideTabBar { chrome.hideTabBar = true }
-        } else if newValue < oldValue - 4 || newValue <= 20 {
+        } else if newValue < oldValue || newValue <= 24 {
             if chrome.hideTabBar { chrome.hideTabBar = false }
         }
     }
 
-    private func cardRow(_ w: Work) -> some View {
-        card(w)
-            .onAppear { loadMoreIfNeeded(w) }
-    }
-
-    private func loadMoreIfNeeded(_ w: Work) {
-        if let idx = list.firstIndex(where: { $0.k == w.k }), idx >= shown - 8 {
-            shown = min(shown + 36, list.count)
+    private func onCardAppear(_ idx: Int) {
+        if idx >= shown - 10 && shown < list.count {
+            loadMore()
         }
     }
+
+    private func loadMore() {
+        let old = shown
+        shown = min(shown + 36, list.count)
+        prefetch(from: old, count: 36)
+    }
+
+    // MARK: - 顶栏
 
     @ToolbarContentBuilder
     private var wallToolbar: some ToolbarContent {
@@ -147,7 +315,7 @@ struct WallGridView: View {
                         .foregroundStyle(store.user == nil ? Color.secondary : Color.pink)
                 }
                 Button { showLayout = true } label: {
-                    Image(systemName: "rectangle.grid.2x2")
+                    Image(systemName: prefs.coverMode == .landscape ? "rectangle.grid.1x2" : "rectangle.grid.2x2")
                 }
                 Button { showFilters = true } label: {
                     Image(systemName: "line.3.horizontal.decrease.circle")
@@ -157,9 +325,18 @@ struct WallGridView: View {
         }
     }
 
+    // MARK: - 卡片
+
     private func card(_ w: Work) -> some View {
         NavigationLink(value: w) {
-            cardBody(w)
+            WallCardBody(
+                work: w,
+                urls: coverURLs(w),
+                ratio: prefs.cardRatio,
+                isLandscape: prefs.coverMode == .landscape,
+                maxPixel: prefs.coverMode == .landscape ? 640 : 460,
+                isFav: store.fav.contains(w.k)
+            )
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -176,63 +353,83 @@ struct WallGridView: View {
         }
     }
 
-    private func cardBody(_ w: Work) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            CoverImage(urls: coverURLs(w))
-                .aspectRatio(prefs.cardRatio, contentMode: .fit)
-                .overlay(alignment: .topLeading) { codeBadge(w.k) }
-                .overlay(alignment: .topTrailing) { resBadge(w.r) }
-                .overlay(alignment: .bottomTrailing) { favBadge(w.k) }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.yellow)
-                    Text(String(format: "%.2f", w.s)).font(.system(size: 10, weight: .semibold))
-                    Spacer()
-                    Text(w.n > 0 ? "\(w.n)人" : "").font(.system(size: 9)).foregroundStyle(.secondary)
-                }
-                Text(w.title).font(.system(size: 10)).lineLimit(1).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.ultraThinMaterial)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.08), lineWidth: 0.8))
-        .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
-    }
-
     private func coverURLs(_ w: Work) -> [URL] {
         let side: CoverSide = prefs.coverMode == .landscape ? .landscape : .portrait
         return APIClient.shared.coverCandidates(w, covers: store.covers, tier: prefs.tier, side: side)
     }
+}
 
-    private func codeBadge(_ k: String) -> some View {
-        Text(k)
+/// 海报卡片：渐变遮罩承载评分/标题（无实时模糊、无阴影，保证 120fps 滑动）
+struct WallCardBody: View {
+    let work: Work
+    let urls: [URL]
+    let ratio: CGFloat
+    let isLandscape: Bool
+    let maxPixel: CGFloat
+    let isFav: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color(.systemGray6).opacity(0.5)
+            CoverImage(urls: urls, maxPixel: maxPixel)
+                .aspectRatio(ratio, contentMode: .fit)
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.10), .black.opacity(0.78)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.yellow)
+                    Text(String(format: "%.2f", work.s))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 2)
+                    if work.n > 0 {
+                        Text("\(work.n)人")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                }
+                Text(work.title)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 7)
+            .padding(.bottom, 6)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(alignment: .topLeading) { badge(work.k, color: .black.opacity(0.62)) }
+        .overlay(alignment: .topTrailing) {
+            if !work.r.isEmpty {
+                badge(work.r, color: work.r == "4K" ? .pink : .black.opacity(0.62))
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if isFav {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.pink)
+                    .padding(6)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(.white.opacity(0.10), lineWidth: 0.8)
+        )
+    }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(text)
             .font(.system(size: 9, weight: .bold, design: .rounded))
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(.black.opacity(0.72), in: Capsule())
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(color, in: Capsule())
             .foregroundStyle(.white)
             .padding(5)
-    }
-
-    @ViewBuilder
-    private func resBadge(_ r: String) -> some View {
-        if !r.isEmpty {
-            Text(r)
-                .font(.system(size: 9, weight: .bold))
-                .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(r == "4K" ? Color.pink : Color.black.opacity(0.72), in: Capsule())
-                .foregroundStyle(.white)
-                .padding(5)
-        }
-    }
-
-    @ViewBuilder
-    private func favBadge(_ k: String) -> some View {
-        if store.fav.contains(k) {
-            Image(systemName: "heart.fill").font(.caption)
-                .foregroundStyle(.pink).padding(6)
-        }
     }
 }

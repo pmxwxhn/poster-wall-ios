@@ -2,6 +2,7 @@ import SwiftUI
 import AVKit
 import UIKit
 import UniformTypeIdentifiers
+import MediaPlayer
 
 // MARK: - 资源代理：拦截播放请求，由 URLSession 携带登录 Cookie 并透传 Range
 
@@ -86,6 +87,33 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
     }
 }
 
+// MARK: - 系统亮度 / 音量
+
+enum PlayerSystemUI {
+    private static let volumeView = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 10, height: 10))
+
+    static func currentBrightness() -> CGFloat { UIScreen.main.brightness }
+
+    static func setBrightness(_ v: CGFloat) {
+        UIScreen.main.brightness = min(1, max(0.01, v))
+    }
+
+    static func currentVolume() -> Float {
+        AVAudioSession.sharedInstance().outputVolume
+    }
+
+    static func setVolume(_ v: Float) {
+        if volumeView.window == nil,
+           let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+           let win = scene.windows.first {
+            win.addSubview(volumeView)
+        }
+        if let slider = volumeView.subviews.compactMap({ $0 as? UISlider }).first {
+            slider.value = min(1, max(0, v))
+        }
+    }
+}
+
 // MARK: - 播放器内核
 
 final class PlayerModel: ObservableObject {
@@ -105,6 +133,7 @@ final class PlayerModel: ObservableObject {
     private var endObs: NSObjectProtocol?
 
     init(url: URL? = nil) {
+        player.actionAtItemEnd = .pause
         if let u = url { load(u) }
     }
 
@@ -121,6 +150,8 @@ final class PlayerModel: ObservableObject {
         currentTime = 0
         duration = 0
         cleanup()
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         let loader = StreamResourceLoader()
         self.loader = loader
         let proxied = StreamResourceLoader.proxiedURL(url) ?? url
@@ -188,9 +219,10 @@ final class PlayerModel: ObservableObject {
     func pause() { player.pause() }
 
     func seek(to seconds: Double) {
-        let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        let target = min(max(0, seconds), max(duration, 0))
+        let t = CMTime(seconds: target, preferredTimescale: 600)
         player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
-        currentTime = max(0, seconds)
+        currentTime = target
     }
 
     func setRate(_ r: Float) {
@@ -208,17 +240,31 @@ final class PlayerContainerView: UIView {
 
 struct VideoLayerView: UIViewRepresentable {
     let player: AVPlayer
+    var onLayer: ((AVPlayerLayer) -> Void)? = nil
 
     func makeUIView(context: Context) -> PlayerContainerView {
         let v = PlayerContainerView()
         v.backgroundColor = .black
         v.playerLayer.videoGravity = .resizeAspect
         v.playerLayer.player = player
+        onLayer?(v.playerLayer)
         return v
     }
 
     func updateUIView(_ uiView: PlayerContainerView, context: Context) {
         if uiView.playerLayer.player !== player { uiView.playerLayer.player = player }
+        onLayer?(uiView.playerLayer)
+    }
+}
+
+// MARK: - 横竖屏控制
+
+enum PlayerOrientation {
+    static func set(_ mask: UIInterfaceOrientationMask) {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }) else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
     }
 }
 
@@ -255,6 +301,15 @@ struct InlinePlayerView: View {
         }
         .frame(height: 280)
         .clipped()
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { v in
+                    if v.translation.height < -44 && abs(v.translation.width) < abs(v.translation.height) {
+                        onToggleFullscreen()
+                    }
+                }
+        )
     }
 
     private var errorOverlay: some View {
@@ -281,6 +336,13 @@ struct InlinePlayerView: View {
                         .background(.ultraThinMaterial, in: Circle())
                 }
                 Spacer()
+                if model.isReady {
+                    Text(model.isPlaying ? "播放中" : "已暂停")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
             }
             .padding(10)
             Spacer()
@@ -339,7 +401,7 @@ struct InlinePlayerView: View {
     }
 }
 
-// MARK: - 全屏播放界面
+// MARK: - 全屏播放界面（手势：双击播放/暂停、长按 2x、左滑亮度、右滑音量、横滑进度）
 
 struct PlayerScreen: View {
     @ObservedObject var model: PlayerModel
@@ -353,24 +415,166 @@ struct PlayerScreen: View {
     @State private var showControls = true
     @State private var dragging = false
     @State private var dragValue: Double = 0
+    @State private var hideTask: Task<Void, Never>?
+
+    // 手势状态
+    private enum DragMode { case none, seek, brightness, volume }
+    @State private var dragMode: DragMode = .none
+    @State private var gestureStartTime: Double = 0
+    @State private var gestureStartBrightness: CGFloat = 0
+    @State private var gestureStartVolume: Float = 0
+    @State private var seekPreview: Double = 0
+    @State private var hudText: String = ""
+    @State private var hudIcon: String = ""
+    @State private var hudTask: Task<Void, Never>?
+    @State private var boostActive = false
+    @State private var boostSavedRate: Float = 1.0
+
+    // 画中画
+    @State private var pipController: AVPictureInPictureController?
 
     private let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VideoLayerView(player: model.player)
-                .ignoresSafeArea()
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { toggleControls() }
+            VideoLayerView(player: model.player, onLayer: { layer in
+                DispatchQueue.main.async {
+                    if pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() {
+                        let src = AVPictureInPictureController.ContentSource(playerLayer: layer)
+                        let c = AVPictureInPictureController(contentSource: src)
+                        c.canStartPictureInPictureAutomaticallyFromInline = true
+                        pipController = c
+                    }
+                }
+            })
+            .ignoresSafeArea()
+
+            gestureLayer
+
             if showControls { controlsView }
             if !model.errorText.isEmpty { errorView }
+            if !hudText.isEmpty { hudView }
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
-        .onAppear { scheduleHide() }
+        .onAppear {
+            if WallPrefs.shared.autoLandscape { PlayerOrientation.set(.landscape) }
+            scheduleHide()
+        }
+        .onDisappear {
+            hideTask?.cancel()
+            hudTask?.cancel()
+            if WallPrefs.shared.autoLandscape { PlayerOrientation.set(.portrait) }
+        }
     }
+
+    // MARK: 手势层
+
+    private var gestureLayer: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                model.togglePlay()
+                flashHUD(model.isPlaying ? "播放" : "暂停", icon: model.isPlaying ? "play.fill" : "pause.fill", autoHide: true)
+                scheduleHide()
+            }
+            .onTapGesture {
+                toggleControls()
+            }
+            .onLongPressGesture(minimumDuration: 0.28, maximumDistance: 40) {
+                // 长按触发时 onPressingChanged 已处理
+            } onPressingChanged: { pressing in
+                if pressing {
+                    guard model.isPlaying else { return }
+                    boostSavedRate = model.rate
+                    if boostSavedRate < 2.0 { model.setRate(2.0) }
+                    boostActive = true
+                    flashHUD("2.0x 快进", icon: "forward.fill")
+                } else if boostActive {
+                    boostActive = false
+                    model.setRate(boostSavedRate)
+                    hudTask?.cancel()
+                    hudText = ""
+                }
+            }
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 14)
+                    .onChanged { v in
+                        let w = max(UIScreen.main.bounds.width, 1)
+                        if dragMode == .none {
+                            if abs(v.translation.width) > abs(v.translation.height) {
+                                dragMode = .seek
+                                gestureStartTime = model.currentTime
+                            } else if v.startLocation.x < w / 2 {
+                                dragMode = .brightness
+                                gestureStartBrightness = PlayerSystemUI.currentBrightness()
+                            } else {
+                                dragMode = .volume
+                                gestureStartVolume = PlayerSystemUI.currentVolume()
+                            }
+                        }
+                        switch dragMode {
+                        case .seek:
+                            let delta = Double(v.translation.width / w) * max(min(model.duration, 600), 120)
+                            let target = min(max(0, gestureStartTime + delta), model.duration)
+                            seekPreview = target
+                            let sign = delta >= 0 ? "+" : "-"
+                            let diff = Int(abs(target - gestureStartTime))
+                            flashHUD("\(fmtTime(target))  (\(sign)\(diff)s)", icon: delta >= 0 ? "forward.end.fill" : "backward.end.fill")
+                        case .brightness:
+                            let delta = -Float(v.translation.height / 320)
+                            let val = min(1, max(0.02, Float(gestureStartBrightness) + delta))
+                            PlayerSystemUI.setBrightness(CGFloat(val))
+                            flashHUD("亮度 \(Int(val * 100))%", icon: "sun.max.fill")
+                        case .volume:
+                            let delta = -Float(v.translation.height / 320)
+                            let val = min(1, max(0, gestureStartVolume + delta))
+                            PlayerSystemUI.setVolume(val)
+                            flashHUD("音量 \(Int(val * 100))%", icon: "speaker.wave.2.fill")
+                        case .none:
+                            break
+                        }
+                    }
+                    .onEnded { _ in
+                        if dragMode == .seek {
+                            model.seek(to: seekPreview)
+                        }
+                        dragMode = .none
+                        scheduleHUDClear()
+                    }
+            )
+    }
+
+    private func flashHUD(_ text: String, icon: String, autoHide: Bool = false) {
+        hudTask?.cancel()
+        hudText = text
+        hudIcon = icon
+        if autoHide { scheduleHUDClear(delay: 0.7) }
+    }
+
+    private func scheduleHUDClear(delay: Double = 0.9) {
+        hudTask?.cancel()
+        hudTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            if !Task.isCancelled { hudText = "" }
+        }
+    }
+
+    private var hudView: some View {
+        VStack(spacing: 8) {
+            Image(systemName: hudIcon).font(.title2.weight(.semibold))
+            Text(hudText).font(.subheadline.weight(.semibold).monospacedDigit())
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .transition(.opacity)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: 控制层
 
     private var controlsView: some View {
         VStack(spacing: 0) {
@@ -382,7 +586,7 @@ struct PlayerScreen: View {
         }
         .background(
             LinearGradient(
-                colors: [.black.opacity(0.65), .clear, .black.opacity(0.75)],
+                colors: [.black.opacity(0.68), .clear, .black.opacity(0.78)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -392,7 +596,7 @@ struct PlayerScreen: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button { onClose() } label: {
                 Image(systemName: "chevron.left")
                     .font(.subheadline.weight(.semibold))
@@ -407,10 +611,37 @@ struct PlayerScreen: View {
                     .lineLimit(1)
                 Text(currentSourceLabel)
                     .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
             }
             Spacer()
+            if pipController != nil {
+                Button {
+                    if let c = pipController {
+                        if c.isPictureInPictureActive { c.stopPictureInPicture() } else { c.startPictureInPicture() }
+                    }
+                } label: {
+                    Image(systemName: "pip.enter")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            if WallPrefs.shared.autoLandscape {
+                Button {
+                    PlayerOrientation.set(.portrait)
+                    onClose()
+                } label: {
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
             if sources.count > 1 {
                 Menu {
                     ForEach(Array(sources.enumerated()), id: \.offset) { idx, src in
@@ -446,7 +677,7 @@ struct PlayerScreen: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(.top, 10)
     }
 
     private var sourcePosition: Int {
@@ -455,7 +686,7 @@ struct PlayerScreen: View {
 
     private var currentSourceLabel: String {
         if let s = sources.first(where: { $0.id == currentSource }) {
-            return "\(s.displayName) · \(s.shortTags)"
+            return "源 \(sourcePosition + 1) · \(s.displayName) · \(s.shortTags)"
         }
         return sources.isEmpty ? "播放中" : "源 \(currentSource + 1)"
     }
@@ -482,35 +713,42 @@ struct PlayerScreen: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 10) {
-            Text(fmtTime(dragging ? dragValue : model.currentTime))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.white)
-                .frame(width: 48, alignment: .leading)
-            Slider(
-                value: Binding(
-                    get: { dragging ? dragValue : model.currentTime },
-                    set: { dragValue = $0 }
-                ),
-                in: 0...max(model.duration, 1),
-                onEditingChanged: { editing in
-                    if editing {
-                        dragging = true
-                        dragValue = model.currentTime
-                    } else {
-                        dragging = false
-                        model.seek(to: dragValue)
+        VStack(spacing: 4) {
+            HStack(spacing: 10) {
+                Text(fmtTime(dragging ? dragValue : (dragMode == .seek ? seekPreview : model.currentTime)))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white)
+                    .frame(width: 52, alignment: .leading)
+                Slider(
+                    value: Binding(
+                        get: { dragging ? dragValue : model.currentTime },
+                        set: { dragValue = $0 }
+                    ),
+                    in: 0...max(model.duration, 1),
+                    onEditingChanged: { editing in
+                        if editing {
+                            dragging = true
+                            dragValue = model.currentTime
+                            hideTask?.cancel()
+                        } else {
+                            dragging = false
+                            model.seek(to: dragValue)
+                            scheduleHide()
+                        }
                     }
-                }
-            )
-            .tint(.pink)
-            Text(fmtTime(model.duration))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.white)
-                .frame(width: 48, alignment: .trailing)
+                )
+                .tint(.pink)
+                Text(fmtTime(model.duration))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white)
+                    .frame(width: 52, alignment: .trailing)
+            }
+            Text("双击播放/暂停 · 长按 2x 快进 · 左滑亮度 / 右滑音量 · 横滑拖动进度")
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.45))
         }
         .padding(.horizontal, 16)
-        .padding(.bottom, 18)
+        .padding(.bottom, 14)
     }
 
     private var errorView: some View {
@@ -551,9 +789,11 @@ struct PlayerScreen: View {
     }
 
     private func scheduleHide() {
+        hideTask?.cancel()
         guard showControls else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
-            if !dragging && showControls {
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if !Task.isCancelled && !dragging && dragMode == .none {
                 withAnimation(.easeInOut(duration: 0.2)) { showControls = false }
             }
         }

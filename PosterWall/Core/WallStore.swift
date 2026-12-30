@@ -330,6 +330,7 @@ final class WallStore: ObservableObject {
             if f.ver != 0 && (w.vf & f.ver) == 0 { continue }
             if !f.st.isEmpty && w.st != f.st { continue }
             if !f.maker.isEmpty && w.m != f.maker { continue }
+            if !f.series.isEmpty && (detail[w.k]?.ser ?? "") != f.series { continue }
             if f.onlyFav && !fav.contains(w.k) { continue }
             out.append(w)
         }
@@ -353,5 +354,17 @@ final class WallStore: ObservableObject {
         var m: [String: Int] = [:]
         for w in works where !w.m.isEmpty { m[w.m, default: 0] += 1 }
         return m.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }
+    }
+
+    /// 系列列表（来自 detail.ser，与 web 端一致：仅保留 >=2 部的系列，按作品数降序）
+    var seriesList: [(String, Int)] {
+        var m: [String: Int] = [:]
+        for (_, d) in detail where !d.ser.isEmpty { m[d.ser, default: 0] += 1 }
+        return m.filter { $0.value >= 2 }.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }
+    }
+
+    /// 指定演员是否为影片主演（用于演员墙按作品数/评分排序）
+    func works(ofActor idx: Int) -> [Work] {
+        works.filter { $0.a.contains(idx) }
     }
 }

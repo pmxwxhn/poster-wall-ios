@@ -135,7 +135,7 @@ struct DetailView: View {
     private var coverBackdrop: some View {
         ZStack(alignment: .bottom) {
             ZStack(alignment: .bottomTrailing) {
-                CoverImage(urls: coverURLs, showProgress: true, fit: true)
+                CoverImage(urls: coverURLs, showProgress: true, fit: true, maxPixel: 1100)
                     .frame(maxWidth: .infinity)
                     .frame(height: 280)
                     .background(Color(.secondarySystemBackground))

@@ -21,7 +21,7 @@ enum ShotLoader {
 
     private static func loadMovie(_ d: WorkDetail) async -> [UIImage] {
         guard !d.sh.isEmpty, let u = APIClient.shared.absolute(d.sh) else { return [] }
-        guard let img = await ImageCache.shared.image(for: u) else { return [] }
+        guard let img = await ImageCache.shared.image(for: u, maxPixel: 8000) else { return [] }
         return frames(from: img)
     }
 
@@ -59,7 +59,7 @@ enum ShotLoader {
         }
         let results = await withTaskGroup(of: (Int, UIImage?).self) { group -> [(Int, UIImage?)] in
             for (i, u) in urls.enumerated() {
-                group.addTask { (i, await ImageCache.shared.image(for: u)) }
+                group.addTask { (i, await ImageCache.shared.image(for: u, maxPixel: 1600)) }
             }
             var out: [(Int, UIImage?)] = []
             for await r in group { out.append(r) }
