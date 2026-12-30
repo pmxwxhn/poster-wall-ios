@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct WallGridView: View {
     @EnvironmentObject var store: WallStore

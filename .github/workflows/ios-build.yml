@@ -23,8 +23,9 @@ jobs:
 
       - name: Archive (no codesign)
         run: |
-          set -euo pipefail
+          set -uo pipefail
           mkdir -p build
+          set +e
           xcodebuild -project PosterWall.xcodeproj \
             -scheme PosterWall \
             -configuration Release \
@@ -33,6 +34,18 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             clean archive 2>&1 | tee build/xcodebuild.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "### xcodebuild failed (exit $RC)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 100 build/xcodebuild.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            (grep -iE "error:|fatal error" build/xcodebuild.log | head -n 20 || true) | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$RC"
+          fi
           test -f build/PosterWall.xcarchive/Products/Applications/PosterWall.app/PosterWall
 
       - name: Pack unsigned IPA
