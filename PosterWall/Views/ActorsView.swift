@@ -13,7 +13,7 @@ struct WorkCardView: View {
     let work: Work
 
     private var coverURLs: [URL] {
-        let tier: CoverTier = APIClient.shared.imageSaver ? .saver : .quality
+        let tier: CoverTier = WallPrefs.shared.tier
         return APIClient.shared.coverCandidates(work, covers: store.covers, tier: tier, side: .portrait)
     }
 
@@ -69,6 +69,7 @@ struct ActorsView: View {
             }
             .navigationTitle("演员")
             .searchable(text: $query, prompt: "搜索演员")
+            .contentMargins(.bottom, 100, for: .scrollContent)
         }
     }
 

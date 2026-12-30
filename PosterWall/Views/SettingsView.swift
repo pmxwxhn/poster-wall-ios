@@ -10,9 +10,6 @@ struct SettingsView: View {
     @State private var mode: EndpointMode = APIClient.shared.mode
     @State private var wan = APIClient.shared.wanAddress
     @State private var custom = APIClient.shared.customAddress
-    @State private var user = APIClient.shared.savedUsername
-    @State private var pass = APIClient.shared.savedPassword
-    @State private var saver = APIClient.shared.imageSaver
     @State private var faceID = UserDefaults.standard.bool(forKey: "pw.faceid")
     @State private var statusText = ""
     @State private var testing = false
@@ -63,33 +60,12 @@ struct SettingsView: View {
                     if !statusText.isEmpty { Text(statusText).font(.caption).foregroundStyle(.secondary) }
                 }
 
-                Section("账号（公网需口令）") {
-                    TextField("用户名", text: $user)
-                        .autocorrectionDisabled().textInputAutocapitalization(.never)
-                    SecureField("口令 / 密码", text: $pass)
-                    HStack {
-                        Button("登录") {
-                            Task {
-                                let err = await store.signIn(user, pass)
-                                statusText = err ?? "✓ 登录成功：\(store.user?.name ?? store.user?.username ?? "访客")"
-                            }
-                        }
-                        Spacer()
-                        Button("退出", role: .destructive) {
-                            Task { await store.signOut(); statusText = "已退出" }
-                        }
-                        .disabled(store.user == nil)
-                    }
-                    if let u = store.user {
-                        Text("当前账号：\(u.name.isEmpty ? (u.username.isEmpty ? u.id : u.username) : u.name)").font(.caption)
-                    }
-                }
-
-                Section("显示与隐私") {
-                    Toggle("节省流量（低清封面）", isOn: $saver)
-                        .onChange(of: saver) { _, v in api.imageSaver = v }
+                Section("隐私") {
                     Toggle("启动时 Face ID 锁", isOn: $faceID)
                         .onChange(of: faceID) { _, v in UserDefaults.standard.set(v, forKey: "pw.faceid") }
+                    Text("账号登录 / 退出请在海报墙右上角头像按钮操作；封面布局与图片质量在同页右上角「显示设置」中调整。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("数据") {
@@ -121,7 +97,9 @@ struct SettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("更新日志").font(.caption.weight(.semibold))
-                        Text("V0.0.5 外观模式（系统/浅色/深色/定时/亮度）/ 自绘玻璃底栏 / 修复播放鉴权")
+                        Text("V0.0.6 玻璃底栏/下滑隐藏 / 右上角账号与显示设置 / 详情页重排与内联截图")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text("V0.0.5 外观模式（系统/浅色/深色/定时/亮度）/ 修复播放鉴权")
                             .font(.caption2).foregroundStyle(.secondary)
                         Text("V0.0.4 底部玻璃标签栏 / 演员页 / 收藏页 / 默认按评分人数")
                             .font(.caption2).foregroundStyle(.secondary)
@@ -135,6 +113,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("设置")
+            .contentMargins(.bottom, 100, for: .scrollContent)
             .toolbar {
                 if isSheet {
                     ToolbarItem(placement: .topBarTrailing) {

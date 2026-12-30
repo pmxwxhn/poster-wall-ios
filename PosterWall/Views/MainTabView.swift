@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// 底部悬浮玻璃标签栏：自绘 Liquid Glass 风格（超薄材质 + 高光描边 + 胶囊选中态），
-/// 四个页面用 ZStack 保活以保留滚动位置与导航栈状态。
 struct TabItem: Identifiable {
     let id: Int
     let title: String
@@ -11,6 +9,7 @@ struct TabItem: Identifiable {
 struct MainTabView: View {
     @EnvironmentObject var store: WallStore
     @ObservedObject private var theme = ThemeManager.shared
+    @StateObject private var chrome = ChromeState()
     @State private var tab = 0
 
     private let items: [TabItem] = [
@@ -21,27 +20,36 @@ struct MainTabView: View {
     ]
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottom) {
             WallGridView()
+                .ignoresSafeArea(edges: .bottom)
                 .opacity(tab == 0 ? 1 : 0)
                 .allowsHitTesting(tab == 0)
             ActorsView()
+                .ignoresSafeArea(edges: .bottom)
                 .opacity(tab == 1 ? 1 : 0)
                 .allowsHitTesting(tab == 1)
             FavoritesView()
+                .ignoresSafeArea(edges: .bottom)
                 .opacity(tab == 2 ? 1 : 0)
                 .allowsHitTesting(tab == 2)
             SettingsView(isSheet: false)
+                .ignoresSafeArea(edges: .bottom)
                 .opacity(tab == 3 ? 1 : 0)
                 .allowsHitTesting(tab == 3)
+            glassBar
+                .opacity(chrome.hideTabBar ? 0 : 1)
+                .offset(y: chrome.hideTabBar ? 110 : 0)
+                .animation(.easeInOut(duration: 0.22), value: chrome.hideTabBar)
+                .animation(.spring(response: 0.32, dampingFraction: 0.8), value: tab)
         }
-        .safeAreaInset(edge: .bottom) {
-            Color.clear.frame(height: 68)
-        }
-        .overlay(alignment: .bottom) {
-            GlassTabBar(tab: $tab, items: items)
-        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .environmentObject(chrome)
         .background(background)
+    }
+
+    private var glassBar: some View {
+        GlassTabBar(tab: $tab, items: items)
     }
 
     private var background: Color {
@@ -52,32 +60,54 @@ struct MainTabView: View {
     }
 }
 
+/// 自绘 Liquid Glass 风格悬浮底栏：超薄毛玻璃 + 镜面高光 + 渐变描边 + 胶囊选中态
 struct GlassTabBar: View {
     @Binding var tab: Int
     let items: [TabItem]
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ForEach(items) { item in
                 tabButton(item)
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(highlight, lineWidth: 1))
-        .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.16), radius: 18, y: 8)
-        .padding(.horizontal, 20)
-        .padding(.bottom, 2)
-    }
-
-    private var highlight: LinearGradient {
-        LinearGradient(
-            colors: [.white.opacity(scheme == .dark ? 0.38 : 0.85), .white.opacity(0.04)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+        .background {
+            Capsule().fill(.ultraThinMaterial)
+        }
+        .overlay {
+            Capsule().fill(
+                LinearGradient(
+                    colors: [
+                        .white.opacity(scheme == .dark ? 0.16 : 0.55),
+                        .white.opacity(0.02),
+                        .clear
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .allowsHitTesting(false)
+        }
+        .overlay {
+            Capsule().strokeBorder(
+                LinearGradient(
+                    colors: [
+                        .white.opacity(scheme == .dark ? 0.45 : 0.95),
+                        .white.opacity(scheme == .dark ? 0.08 : 0.25)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 1
+            )
+            .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.18), radius: 22, y: 10)
+        .padding(.horizontal, 22)
+        .padding(.bottom, 4)
     }
 
     private func tabButton(_ item: TabItem) -> some View {
@@ -94,11 +124,11 @@ struct GlassTabBar: View {
                     .font(.system(size: 10, weight: .medium))
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
             .foregroundStyle(selected ? Color.pink : unselectedColor)
             .background {
                 if selected {
-                    Capsule().fill(.pink.opacity(scheme == .dark ? 0.22 : 0.14))
+                    Capsule().fill(.pink.opacity(scheme == .dark ? 0.24 : 0.15))
                 }
             }
         }

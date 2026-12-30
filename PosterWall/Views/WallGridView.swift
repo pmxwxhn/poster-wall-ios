@@ -3,16 +3,16 @@ import UIKit
 
 struct WallGridView: View {
     @EnvironmentObject var store: WallStore
+    @EnvironmentObject var chrome: ChromeState
+    @ObservedObject private var prefs = WallPrefs.shared
     @State private var filters = WallFilters()
     @State private var shown = 36
     @State private var showFilters = false
-    @State private var showPlaylists = false
+    @State private var showLayout = false
+    @State private var showAccount = false
     @State private var navPath = NavigationPath()
 
     private var list: [Work] { store.filtered(filters) }
-    private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 10)]
-    }
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -21,12 +21,14 @@ struct WallGridView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $filters.query, prompt: "番号 / 演员 / 片商 / 标题")
                 .onChange(of: filters) { _, _ in shown = 36 }
+                .onChange(of: prefs.coverMode) { _, _ in shown = 36 }
                 .toolbar { wallToolbar }
                 .navigationDestination(for: Work.self) { w in
                     DetailView(work: w)
                 }
-                .sheet(isPresented: $showFilters) { FilterSheet(filters: $filters) }
-                .sheet(isPresented: $showPlaylists) { PlaylistSheet() }
+                .sheet(isPresented: $showFilters) { FilterSheet(filters: $filters).environmentObject(store) }
+                .sheet(isPresented: $showLayout) { LayoutSheet() }
+                .sheet(isPresented: $showAccount) { AccountSheet().environmentObject(store) }
                 .refreshable { await store.load(force: true) }
                 .task { await store.load() }
         }
@@ -53,7 +55,7 @@ struct WallGridView: View {
 
     private func errorView(_ err: String) -> some View {
         VStack(spacing: 14) {
-            Image(systemName: "wifi.exclamationmark").font(.system(size: 44)).foregroundStyle(.pink)
+            Image(systemName: "wifi.exclamationmark").font(.system(size: 44)).foregroundStyle(.orange)
             Text("连接失败").font(.headline)
             Text(err).font(.caption).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).padding(.horizontal, 24)
@@ -64,7 +66,7 @@ struct WallGridView: View {
 
     private var wallGrid: some View {
         ScrollView {
-            LazyVGrid(columns: columns, spacing: 12) {
+            LazyVGrid(columns: prefs.gridColumns, spacing: 12) {
                 ForEach(Array(list.prefix(shown)), id: \.k) { w in
                     cardRow(w)
                 }
@@ -79,6 +81,20 @@ struct WallGridView: View {
                     Spacer()
                 }
             }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            geo.contentOffset.y
+        } action: { oldValue, newValue in
+            handleScroll(oldValue, newValue)
+        }
+        .contentMargins(.bottom, 100, for: .scrollContent)
+    }
+
+    private func handleScroll(_ oldValue: CGFloat, _ newValue: CGFloat) {
+        if newValue > oldValue + 4 && newValue > 40 {
+            if !chrome.hideTabBar { chrome.hideTabBar = true }
+        } else if newValue < oldValue - 4 || newValue <= 20 {
+            if chrome.hideTabBar { chrome.hideTabBar = false }
         }
     }
 
@@ -97,10 +113,12 @@ struct WallGridView: View {
     private var wallToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             HStack(spacing: 14) {
-                Button { showPlaylists = true } label: { Image(systemName: "list.bullet.rectangle") }
-                Button { filters.onlyFav.toggle() } label: {
-                    Image(systemName: filters.onlyFav ? "heart.fill" : "heart")
-                        .foregroundStyle(filters.onlyFav ? .pink : .primary)
+                Button { showAccount = true } label: {
+                    Image(systemName: store.user == nil ? "person.crop.circle" : "person.crop.circle.fill")
+                        .foregroundStyle(store.user == nil ? Color.secondary : Color.pink)
+                }
+                Button { showLayout = true } label: {
+                    Image(systemName: "rectangle.grid.2x2")
                 }
                 Button { showFilters = true } label: {
                     Image(systemName: "line.3.horizontal.decrease.circle")
@@ -111,10 +129,8 @@ struct WallGridView: View {
     }
 
     private func card(_ w: Work) -> some View {
-        let tier: CoverTier = APIClient.shared.imageSaver ? .saver : .quality
-        let urls = APIClient.shared.coverCandidates(w, covers: store.covers, tier: tier, side: .portrait)
-        return NavigationLink(value: w) {
-            cardBody(w, urls: urls)
+        NavigationLink(value: w) {
+            cardBody(w)
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -131,10 +147,10 @@ struct WallGridView: View {
         }
     }
 
-    private func cardBody(_ w: Work, urls: [URL]) -> some View {
+    private func cardBody(_ w: Work) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            CoverImage(urls: urls)
-                .aspectRatio(2 / 3, contentMode: .fit)
+            CoverImage(urls: coverURLs(w))
+                .aspectRatio(prefs.cardRatio, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(alignment: .topLeading) { codeBadge(w.k) }
                 .overlay(alignment: .topTrailing) { resBadge(w.r) }
@@ -143,12 +159,16 @@ struct WallGridView: View {
                 Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.yellow)
                 Text(String(format: "%.2f", w.s)).font(.system(size: 10, weight: .semibold))
                 Spacer()
-                Text(w.d.isEmpty ? "" : String(w.d.prefix(7)))
-                    .font(.system(size: 9)).foregroundStyle(.secondary)
+                Text(w.n > 0 ? "\(w.n)人" : "").font(.system(size: 9)).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 2).padding(.top, 4)
             Text(w.title).font(.system(size: 10)).lineLimit(1).foregroundStyle(.secondary)
         }
+    }
+
+    private func coverURLs(_ w: Work) -> [URL] {
+        let side: CoverSide = prefs.coverMode == .landscape ? .landscape : .portrait
+        return APIClient.shared.coverCandidates(w, covers: store.covers, tier: prefs.tier, side: side)
     }
 
     private func codeBadge(_ k: String) -> some View {

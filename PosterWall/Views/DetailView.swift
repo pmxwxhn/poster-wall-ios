@@ -1,91 +1,55 @@
 import SwiftUI
 import UIKit
 
+/// 影片详情：Emby 风格布局，进入即加载全部信息，截图内联展示（点击查看大图）
 struct DetailView: View {
     @EnvironmentObject var store: WallStore
     let work: Work
 
-    @State private var side: CoverSide = .portrait
-    @State private var showShots = false
+    @State private var side: CoverSide = .landscape
     @State private var showPlaylist = false
     @State private var showPlayer = false
     @State private var showTrailer = false
+    @State private var showShots = false
     @State private var trailerURL: URL?
     @State private var playable = false
     @State private var playableIndex = 0
     @State private var copied = false
+    @State private var detailReady = false
 
     private var detail: WorkDetail? { store.detail[work.k] }
-    private var tier: CoverTier { APIClient.shared.imageSaver ? .saver : .quality }
+    private var tier: CoverTier { WallPrefs.shared.tier }
     private var coverURLs: [URL] {
         APIClient.shared.coverCandidates(work, covers: store.covers, tier: tier, side: side)
     }
     private var shotURLs: [URL] { APIClient.shared.shotURLs(detail, code: work.k) }
-    private var actorNames: [String] { store.actorNames(work) }
-    private var tags: [String] { work.g.split(separator: "|").map(String.init) }
+    private var tags: [String] {
+        work.g.split(separator: "|").map(String.init).filter { !$0.isEmpty }
+    }
+    private var cast: [String] {
+        var out: [String] = []
+        for n in store.actorNames(work) where !n.isEmpty && !out.contains(n) { out.append(n) }
+        if let d = detail {
+            for n in d.a where !n.isEmpty && !out.contains(n) { out.append(n) }
+        }
+        return out
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                coverBox
-                header
+            VStack(alignment: .leading, spacing: 18) {
+                backdrop
+                titleBlock
                 actionRow
-                if let d = detail, !d.p.isEmpty {
-                    section("简介") { Text(d.p).font(.subheadline).foregroundStyle(.secondary) }
-                }
-                if actorNames.isEmpty == false {
-                    section("演员") {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack {
-                                ForEach(actorNames, id: \.self) { n in
-                                    Text(n).font(.caption).padding(.horizontal, 10).padding(.vertical, 5)
-                                        .background(.thinMaterial, in: Capsule())
-                                }
-                            }
-                        }
-                    }
-                }
-                if !tags.isEmpty {
-                    section("题材") {
-                        Text(tags.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                if let d = detail, !d.vs.isEmpty {
-                    section("版本列表（\(d.vs.count)）") {
-                        ForEach(Array(d.vs.enumerated()), id: \.offset) { _, row in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack {
-                                    Text([row.model, row.res, row.version].filter { !$0.isEmpty }.joined(separator: " · "))
-                                        .font(.caption.weight(.semibold))
-                                    Spacer()
-                                    Text(row.size.isEmpty ? "" : (row.size.contains("G") || row.size.contains("M") ? row.size : row.size + " GB")).font(.caption2).foregroundStyle(.secondary)
-                                }
-                                HStack {
-                                    Text(row.ed2k.isEmpty ? "无 ed2k" : String(row.ed2k.prefix(48)))
-                                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                    Spacer()
-                                    if !row.ed2k.isEmpty {
-                                        Button("复制") { UIPasteboard.general.string = row.ed2k; copied = true }
-                                            .font(.caption2)
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 4)
-                            Divider()
-                        }
-                    }
-                }
-                section("链接") {
-                    HStack(spacing: 14) {
-                        if let d = detail, !d.jd.isEmpty, let u = URL(string: d.jd) { Link("JavDB", destination: u).font(.caption) }
-                        if let u = URL(string: "https://www.javbus.com/" + work.k) { Link("JavBus", destination: u).font(.caption) }
-                        if !jtSlug(work.k).isEmpty, let u = URL(string: "https://javtrailers.com/video/" + jtSlug(work.k)) {
-                            Link("JavTrailers", destination: u).font(.caption)
-                        }
-                    }
-                }
+                factsBlock
+                genresBlock
+                synopsisBlock
+                castBlock
+                shotsBlock
+                versionsBlock
+                linksBlock
             }
-            .padding(14)
+            .padding(.bottom, 110)
         }
         .navigationTitle(work.k)
         .navigationBarTitleDisplayMode(.inline)
@@ -97,111 +61,384 @@ struct DetailView: View {
                 }
             }
         }
-        .sheet(isPresented: $showShots) { ShotViewer(urls: shotURLs, title: work.k) }
-        .sheet(isPresented: $showPlaylist) { PlaylistSheet(targetCode: work.k) }
+        .sheet(isPresented: $showShots) {
+            ShotViewer(urls: shotURLs, title: work.k)
+        }
+        .sheet(isPresented: $showPlaylist) {
+            PlaylistSheet(targetCode: work.k).environmentObject(store)
+        }
         .sheet(isPresented: $showPlayer) {
-            NavigationStack { StreamPlayerSheet(code: work.k, title: work.title, initialIndex: playableIndex) }
+            NavigationStack {
+                StreamPlayerSheet(code: work.k, title: work.title, initialIndex: playableIndex)
+            }
         }
         .sheet(isPresented: $showTrailer) {
-            if let u = trailerURL {
-                NavigationStack {
-                    PlayerView(url: u, title: "\(work.k) 预告")
-                        .ignoresSafeArea()
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) { Button("关闭") { showTrailer = false } }
-                        }
-                }
-            }
+            trailerSheet
         }
         .task {
             await store.loadDetail()
+            detailReady = true
             await checkPlayable()
         }
-        .alert("已复制", isPresented: $copied) { Button("好", role: .cancel) {} }
+        .alert("已复制", isPresented: $copied) {
+            Button("好", role: .cancel) {}
+        }
     }
 
-    private var coverBox: some View {
+    // MARK: - 顶部大图
+
+    private var backdrop: some View {
         ZStack(alignment: .bottomTrailing) {
-            CoverImage(urls: coverURLs, showProgress: true)
-                .aspectRatio(side == .portrait ? 2 / 3 : 3 / 2, contentMode: .fit)
+            CoverImage(urls: coverURLs, showProgress: true, fit: true)
                 .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .frame(height: 260)
+                .background(Color(.secondarySystemBackground))
+                .clipped()
             Button {
-                side = (side == .portrait) ? .landscape : .portrait
+                side = (side == .landscape) ? .portrait : .landscape
             } label: {
-                Label(side == .portrait ? "横版" : "竖版", systemImage: "rectangle.3.group")
-                    .font(.caption).padding(8).background(.ultraThinMaterial, in: Capsule())
+                Label(side == .landscape ? "竖版" : "横版", systemImage: "rectangle.3.group")
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
             }
-            .padding(10)
+            .padding(12)
         }
     }
 
-    private var header: some View {
+    // MARK: - 标题与评分
+
+    private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(work.title).font(.title3.weight(.semibold))
-            if let d = detail, !d.o.isEmpty { Text(d.o).font(.caption).foregroundStyle(.secondary) }
-            HStack(spacing: 12) {
-                Label(String(format: "%.2f", work.s), systemImage: "star.fill").foregroundStyle(.yellow)
-                Text("\(work.n) 人评分").font(.caption).foregroundStyle(.secondary)
-                if !work.r.isEmpty { Text(work.r).font(.caption.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2).background(.pink.opacity(0.18), in: Capsule()).foregroundStyle(.pink) }
-                if !work.st.isEmpty { Text(statusLabel(work.st)).font(.caption2).foregroundStyle(.secondary) }
+            Text(work.title)
+                .font(.title3.weight(.bold))
+                .fixedSize(horizontal: false, vertical: true)
+            if let d = detail, !d.o.isEmpty {
+                Text(d.o)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 12) {
-                if !work.d.isEmpty { Text("发行 \(work.d)").font(.caption).foregroundStyle(.secondary) }
-                if !work.m.isEmpty { Text(work.m).font(.caption).foregroundStyle(.secondary) }
-                if work.z > 0 { Text(String(format: "%.1f GB", work.z)).font(.caption).foregroundStyle(.secondary) }
-                if let d = detail, !d.rt.isEmpty { Text(d.rt).font(.caption).foregroundStyle(.secondary) }
-                if let d = detail, !d.dir.isEmpty { Text("导演 \(d.dir)").font(.caption).foregroundStyle(.secondary) }
-                if let d = detail, !d.ser.isEmpty { Text("系列 \(d.ser)").font(.caption).foregroundStyle(.secondary) }
-            }
+            ratingLine
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+    }
+
+    private var ratingLine: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow)
+            Text(String(format: "%.2f", work.s)).font(.subheadline.weight(.semibold))
+            Text("\(work.n) 人评分").font(.caption).foregroundStyle(.secondary)
+            if !work.r.isEmpty { badge(work.r, color: .pink) }
+            if !work.st.isEmpty { badge(statusLabel(work.st), color: .gray) }
+            Spacer()
         }
     }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.16), in: Capsule())
+            .foregroundStyle(color)
+    }
+
+    // MARK: - 操作按钮
 
     private var actionRow: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                if playable {
-                    Button { showPlayer = true } label: {
-                        Label("播放", systemImage: "play.circle.fill").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent).tint(.pink)
+        HStack(spacing: 10) {
+            if playable {
+                Button { showPlayer = true } label: {
+                    Label("播放", systemImage: "play.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                 }
-                Button { showShots = true } label: {
-                    Label("截图", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered).disabled(shotURLs.isEmpty)
-                Button { showPlaylist = true } label: {
-                    Label("片单", systemImage: "list.bullet").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                Button { UIPasteboard.general.string = work.k; copied = true } label: {
-                    Image(systemName: "doc.on.doc")
-                }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedProminent)
+                .tint(.pink)
             }
-            Button("观看预告片") {
-                Task {
-                    if let r = try? await APIClient.shared.trailer(work.k), let s = r.src,
-                       let u = APIClient.shared.absolute(s) {
-                        trailerURL = u
-                        showTrailer = true
+            iconAction(store.fav.contains(work.k) ? "heart.fill" : "heart",
+                       color: store.fav.contains(work.k) ? .pink : .primary) {
+                store.toggleFav(work.k)
+            }
+            iconAction("list.bullet", color: .primary) { showPlaylist = true }
+            iconAction("doc.on.doc", color: .primary) {
+                UIPasteboard.general.string = work.k
+                copied = true
+            }
+            iconAction("play.rectangle", color: .primary) { openTrailer() }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func iconAction(_ name: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(color)
+                .frame(width: 40, height: 40)
+                .background(.thinMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 信息表
+
+    private var factItems: [(String, String)] {
+        var out: [(String, String)] = []
+        out.append(("番号", work.k))
+        if !work.d.isEmpty { out.append(("发行日期", work.d)) }
+        if let d = detail, !d.rt.isEmpty { out.append(("时长", d.rt)) }
+        if !work.m.isEmpty { out.append(("片商", work.m)) }
+        if let d = detail, !d.dir.isEmpty { out.append(("导演", d.dir)) }
+        if let d = detail, !d.ser.isEmpty { out.append(("系列", d.ser)) }
+        if work.z > 0 { out.append(("大小", String(format: "%.1f GB", work.z))) }
+        if let d = detail, !d.sub.isEmpty { out.append(("字幕", d.sub)) }
+        return out
+    }
+
+    @ViewBuilder
+    private var factsBlock: some View {
+        let items = factItems
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("信息").font(.headline)
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+                    alignment: .leading,
+                    spacing: 12
+                ) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.0).font(.caption2).foregroundStyle(.secondary)
+                            Text(item.1)
+                                .font(.subheadline)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
-            .font(.caption)
-            .disabled(detail == nil)
+            .padding(.horizontal, 16)
         }
     }
 
-    private func section<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            content()
+    @ViewBuilder
+    private var genresBlock: some View {
+        if !tags.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("题材").font(.headline)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(tags.enumerated()), id: \.offset) { _, t in
+                            Text(t)
+                                .font(.caption)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.thinMaterial, in: Capsule())
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
         }
     }
+
+    // MARK: - 简介
+
+    @ViewBuilder
+    private var synopsisBlock: some View {
+        if let d = detail, !d.p.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("简介").font(.headline)
+                Text(d.p)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 16)
+        } else if !detailReady {
+            HStack(spacing: 8) {
+                ProgressView().scaleEffect(0.7)
+                Text("详情加载中…").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    // MARK: - 演员
+
+    @ViewBuilder
+    private var castBlock: some View {
+        if !cast.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("演员").font(.headline)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(cast.enumerated()), id: \.offset) { _, n in
+                            Text(n)
+                                .font(.caption)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.thinMaterial, in: Capsule())
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    // MARK: - 内联预览截图（点击进入全屏查看）
+
+    private var shotsBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("预览截图").font(.headline)
+                Spacer()
+                if !shotURLs.isEmpty {
+                    Button("查看全部") { showShots = true }.font(.caption)
+                }
+            }
+            if shotURLs.isEmpty {
+                if detailReady {
+                    Text("暂无预览截图")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 8)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(shotURLs.enumerated()), id: \.offset) { _, u in
+                            Button { showShots = true } label: {
+                                CoverImage(urls: [u], showProgress: true)
+                                    .frame(width: 150, height: 88)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    // MARK: - 资源版本
+
+    @ViewBuilder
+    private var versionsBlock: some View {
+        if let d = detail, !d.vs.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("资源版本（\(d.vs.count)）").font(.headline)
+                ForEach(Array(d.vs.enumerated()), id: \.offset) { _, row in
+                    versionRow(row)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func versionRow(_ row: VersionRow) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text(row.model.isEmpty ? "资源" : row.model)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.pink.opacity(0.16), in: Capsule())
+                    .foregroundStyle(.pink)
+                Text([row.res, row.version].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption)
+                Spacer()
+                Text(sizeText(row.size)).font(.caption2).foregroundStyle(.secondary)
+            }
+            if !row.ed2k.isEmpty {
+                HStack {
+                    Text(row.ed2k)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("复制 ed2k") {
+                        UIPasteboard.general.string = row.ed2k
+                        copied = true
+                    }
+                    .font(.caption2)
+                }
+            }
+        }
+        .padding(10)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func sizeText(_ s: String) -> String {
+        if s.isEmpty { return "" }
+        if s.contains("G") || s.contains("M") { return s }
+        return s + " GB"
+    }
+
+    // MARK: - 外链
+
+    private var linksBlock: some View {
+        HStack(spacing: 12) {
+            if let d = detail, !d.jd.isEmpty, let u = URL(string: d.jd) {
+                linkChip("JavDB", u)
+            }
+            if let u = URL(string: "https://www.javbus.com/" + work.k) {
+                linkChip("JavBus", u)
+            }
+            if !jtSlug(work.k).isEmpty, let u = URL(string: "https://javtrailers.com/video/" + jtSlug(work.k)) {
+                linkChip("JavTrailers", u)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func linkChip(_ title: String, _ url: URL) -> some View {
+        Link(destination: url) {
+            Text(title)
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.thinMaterial, in: Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private var trailerSheet: some View {
+        if let u = trailerURL {
+            NavigationStack {
+                PlayerView(url: u, title: "\(work.k) 预告")
+                    .ignoresSafeArea()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("关闭") { showTrailer = false }
+                        }
+                    }
+            }
+        }
+    }
+
+    // MARK: - 逻辑
 
     private func statusLabel(_ st: String) -> String {
-        switch st { case "ok": return "● 已入库"; case "mid": return "● 离线中"; default: return "○ 未离线" }
+        switch st {
+        case "ok": return "已入库"
+        case "mid": return "离线中"
+        default: return "未离线"
+        }
     }
 
     private func jtSlug(_ code: String) -> String {
@@ -216,6 +453,17 @@ struct DetailView: View {
         if letters == "ABF" { r = "118" + r }
         else if letters.count >= 5 { r = "1" + r }
         return r
+    }
+
+    private func openTrailer() {
+        Task {
+            if let r = try? await APIClient.shared.trailer(work.k),
+               let s = r.src,
+               let u = APIClient.shared.absolute(s) {
+                trailerURL = u
+                showTrailer = true
+            }
+        }
     }
 
     private func checkPlayable() async {

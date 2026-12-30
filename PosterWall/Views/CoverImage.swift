@@ -26,6 +26,7 @@ final class ImageCache {
 struct CoverImage: View {
     let urls: [URL]
     var showProgress: Bool = false
+    var fit: Bool = false
 
     @State private var image: UIImage?
 
@@ -34,7 +35,7 @@ struct CoverImage: View {
             if let img = image {
                 Image(uiImage: img)
                     .resizable()
-                    .scaledToFill()
+                    .aspectRatio(contentMode: fit ? .fit : .fill)
             } else {
                 Rectangle()
                     .fill(Color(.systemGray5).opacity(0.45))

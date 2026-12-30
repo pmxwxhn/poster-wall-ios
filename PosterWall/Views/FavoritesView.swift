@@ -27,6 +27,7 @@ struct FavoritesView: View {
                 .padding(.bottom, 24)
             }
             .navigationTitle("收藏")
+            .contentMargins(.bottom, 100, for: .scrollContent)
             .task { await store.refreshUserState() }
             .navigationDestination(for: Work.self) { w in
                 DetailView(work: w)

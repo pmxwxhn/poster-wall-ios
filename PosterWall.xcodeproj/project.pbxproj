@@ -6,6 +6,8 @@
 	objectVersion = 56;
 	objects = {
 	/* Begin PBXBuildFile section */
+		4353BC6D96D215300CBE2A42 /* AccountSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38FF4BB25295D715194384F5 /* AccountSheet.swift */; };
+		FCD43DA422B9D344D6973CE8 /* WallPrefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C8520022D50ED58E3B34F3D /* WallPrefs.swift */; };
 		50BD03C7BDA62AEF127B59A8 /* ThemeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEA3253EF142FBC4D3BC2934 /* ThemeManager.swift */; };
 		81B546AE499C775B5C9CAFDA /* MainTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E62497A4BCB2C0399337A8F7 /* MainTabView.swift */; };
 		8E9B5685FECADB2767DF5562 /* ActorsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFC24DCF7B5B4204C5132EB9 /* ActorsView.swift */; };
@@ -27,6 +29,8 @@
 		0D385082F35377E522A4970D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8488953D4F1AE88CBC64415C /* Assets.xcassets */; };
 	/* End PBXBuildFile section */
 	/* Begin PBXFileReference section */
+		38FF4BB25295D715194384F5 /* AccountSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSheet.swift; sourceTree = "<group>"; };
+		7C8520022D50ED58E3B34F3D /* WallPrefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallPrefs.swift; sourceTree = "<group>"; };
 		AEA3253EF142FBC4D3BC2934 /* ThemeManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeManager.swift; sourceTree = "<group>"; };
 		E62497A4BCB2C0399337A8F7 /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
 		EFC24DCF7B5B4204C5132EB9 /* ActorsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActorsView.swift; sourceTree = "<group>"; };
@@ -87,6 +91,7 @@
 				FEB6C080F61C5C13F6CDEBC0 /* Models.swift */,
 				5D8489DD9576B3B75327EEEC /* WallStore.swift */,
 				AEA3253EF142FBC4D3BC2934 /* ThemeManager.swift */,
+				7C8520022D50ED58E3B34F3D /* WallPrefs.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -106,6 +111,7 @@
 				E62497A4BCB2C0399337A8F7 /* MainTabView.swift */,
 				EFC24DCF7B5B4204C5132EB9 /* ActorsView.swift */,
 				F91F3FB9CFF4E1BB57DD939C /* FavoritesView.swift */,
+				38FF4BB25295D715194384F5 /* AccountSheet.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -199,6 +205,8 @@
 				87371DC2F5AEEB6E9F25B159 /* WallGridView.swift in Sources */,
 				72F48F7171A41BBD5E04DDE9 /* OnboardingView.swift in Sources */,
 				50BD03C7BDA62AEF127B59A8 /* ThemeManager.swift in Sources */,
+				4353BC6D96D215300CBE2A42 /* AccountSheet.swift in Sources */,
+				FCD43DA422B9D344D6973CE8 /* WallPrefs.swift in Sources */,
 				81B546AE499C775B5C9CAFDA /* MainTabView.swift in Sources */,
 				8E9B5685FECADB2767DF5562 /* ActorsView.swift in Sources */,
 				648346A63D001A48D53512AF /* FavoritesView.swift in Sources */,
@@ -258,11 +266,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PosterWall/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 0.0.5;
+				MARKETING_VERSION = 0.0.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ziqiang.posterwall;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -276,11 +284,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PosterWall/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 0.0.5;
+				MARKETING_VERSION = 0.0.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ziqiang.posterwall;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
