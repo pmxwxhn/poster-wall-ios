@@ -7,6 +7,15 @@
 
 ## V0.0.9 — 2026-12-30
 
+### 修复（build 22 · 统一走 HLS 出画面 / 总时长 / 全屏返回竖屏与小窗重绘）
+- **「进度在走但没画面」彻底换路**：实测两类直连链路在真机上都是只出声不出画——①设备端 MKV 解码（AVSampleBufferDisplayLayer，b17 起多次加固仍未出画）；②渐进式 MP4 走自定义资源代理（START-135 等 MP4 源，AVPlayer 只出音频）。唯一验证过能出画面的是 **NAS ffmpeg 转封装 fMP4 HLS**（ABP-984 实测有画）。现 `PlayerModel.loadPlay` 不再区分格式：**所有片源（mp4 / mkv / avi / wmv…）统一走 `startHLS` 会话**（`/api/wall/hls/KEY/SS/…`），设备端解码与 MP4 直连链路停用（代码保留未调用）
+- **进度条总时长**：HLS event 列表起播阶段 AVPlayer 给不出总时长，新增 NAS 接口 `GET /api/wall/duration/:key`（容器内 ffprobe 读容器头，磁盘缓存 `data/wall/duration_cache.json`，首次 0.1–2.7s、命中 0.1s）；App `APIClient.probeDuration` 与起播并行请求，拿到后立即填 `knownDuration/duration`（实测 START-135 = 9676.9s、ABP-984 = 10117.9s）。续播/拖动重开会话时沿用该总时长
+- **退出全屏仍横屏 / 布局错乱**：`PlayerOrientation.set` 改为「白名单 + 固定时间点多点重发（0/0.12/0.35/0.7/1.1/1.6/2.3/3.0s），新请求作废旧计划」，不再依赖可能不回调的失败回调；`DetailView.onChange(showFullPlayer=false)` 也立刻 `set(.portrait)`（与全屏页 `onDisappear` 双保险）
+- **全屏返回后小窗黑屏**：转场结束 0.4s 后 `player.refreshAfterReturn()`——在已生成区间内重定位当前时间强制 AVPlayerLayer 重绘并确保处于播放态
+- **小窗被底部标签栏压住**：详情页小窗播放期间 `.toolbar(.hidden, for: .tabBar)`，关闭小窗自动恢复
+- 版本号 V0.0.9（build 22）
+
+
 ### 修复（build 21 · 主页右上角样式 / 进度条拖动 / 全屏自动横屏）
 - **主页右上角按钮样式恢复上一版**：位置仍在导航栏右侧；问题是 iOS 26 会给导航栏工具栏项自动套一层系统 Liquid Glass 共享底，和自己画的胶囊叠成「胶囊套胶囊」走样。现对该工具栏项使用 `.sharedBackgroundVisibility(.hidden)`（iOS 26+，低版本分支保留原样）关掉系统底，恢复上一版自绘毛玻璃胶囊（`ultraThinMaterial` + 描边 + 阴影半径 10 / y 4）
 - **视频进度条不能拖动（根因 + 修复）**：

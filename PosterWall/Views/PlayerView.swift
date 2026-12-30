@@ -337,10 +337,12 @@ final class PlayerModel: ObservableObject {
 
     private func sourceKey(_ code: String, _ source: PlaySource) -> String { code + "_" + String(source.id) }
 
-    // MARK: - 选路（原生硬解优先，HLS 兜底）
+    // MARK: - 选路（统一走 NAS HLS-fMP4 会话：AVPlayer 实测可出画面，且支持会话起点跳转/续播）
 
-    /// 按片源选择播放路径：MKV 走设备端解码（VideoToolbox 硬解），其余走 AVPlayer
-    /// （MP4 直连 / HLS 兜底）。HLS 会话支持从任意位置开始（ss 会话偏移），所以续播/跳转都无需 AVPlayer 精确 seek。
+    /// 所有片源（mp4 / mkv / avi / wmv…）统一走 NAS ffmpeg 转封装 HLS 会话：
+    /// 设备端 MKV 解码在真机上只出声不出画（avsamplebuffer 图层问题未解决）、
+    /// 渐进式 MP4 走自定义资源代理同样只出声不出画，故不再使用这两条链路。
+    /// 会话带 ss 偏移：续播 / 拖动跳转都以目标位置重开会话，不依赖 AVPlayer 对 event 列表精确 seek。
     func loadPlay(code: String, source: PlaySource, startAt: Double = 0) {
         lastPlayRequest = (code, source)
         let start = max(0, startAt)
@@ -348,22 +350,27 @@ final class PlayerModel: ObservableObject {
         hlsMode = false
         hlsBase = 0
         pendingNativeSeekTarget = nil
-        let ext = source.ext.lowercased()
-        let key = sourceKey(code, source)
-        if ext == "mkv", !Self.nativeBlocklist.contains(key), let raw = APIClient.shared.streamURL(code, index: source.id) {
-            startNative(raw: raw, code: code, source: source, startAt: start)
-            return
-        }
-        if ext == "mp4" || ext == "m4v" || ext == "mov" {
-            guard let u = APIClient.shared.streamURL(code, index: source.id) else {
-                errorText = "无法获取播放地址"
-                return
-            }
-            isNative = false
-            load(u, startAt: start)
-            return
-        }
         startHLS(code: code, source: source, at: start, keepTotal: 0)
+        // 并行向 NAS 要总时长（ffprobe 缓存，~0.1–2.5s），拿到后填进度条范围
+        probeDuration(code: code, source: source)
+    }
+
+    private var durationProbeGen = 0
+
+    private func probeDuration(code: String, source: PlaySource) {
+        durationProbeGen += 1
+        let gen = durationProbeGen
+        let key = code + "_" + String(source.id)
+        Task { [weak self] in
+            guard let d = await APIClient.shared.probeDuration(code: code, source: source), d > 1 else { return }
+            await MainActor.run {
+                guard let self = self, self.durationProbeGen == gen else { return }
+                // 换了片源后旧结果作废
+                guard let req = self.lastPlayRequest, req.code + "_" + String(req.source.id) == key else { return }
+                self.knownDuration = max(self.knownDuration, d)
+                if self.duration <= 1 { self.duration = d }
+            }
+        }
     }
 
     func retry() {
@@ -671,6 +678,21 @@ final class PlayerModel: ObservableObject {
         currentTime = target
     }
 
+    /// 从全屏返回小窗后调用：AVPlayerLayer 重新挂载后偶发不刷新画面，在已生成区间内重定位一次当前时间强制重绘并确保在播
+    func refreshAfterReturn() {
+        guard isReady, !isNative else { return }
+        let local = currentTime - hlsBase
+        if let item = player.currentItem, let r = item.seekableTimeRanges.last?.timeRangeValue {
+            let lo = r.start.seconds
+            let hi = lo + r.duration.seconds
+            if local >= lo - 0.2 && local <= hi - 0.5 {
+                player.seek(to: CMTime(seconds: max(0, local), preferredTimescale: 600),
+                            toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+        }
+        if isPlaying { player.playImmediately(atRate: rate) }
+    }
+
     func setRate(_ r: Float) {
         rate = r
         if isNative { mkv.setRate(r); return }
@@ -754,41 +776,42 @@ struct PlayerVideoSurface: View {
 // MARK: - 横竖屏控制
 
 enum PlayerOrientation {
+    private static var token = 0
+
     /// 更新 App 支持的方向白名单（AppDelegate 查询）
     static func allow(_ mask: UIInterfaceOrientationMask) {
         PosterWallAppDelegate.orientationMask = mask
     }
 
-    /// 强制旋转：更新白名单 → 通知整个控制器链重新查询 → requestGeometryUpdate；
-    /// 覆盖层弹出动画进行中会被系统拒绝，因此失败自动重试（约 1.25 秒内多次）
-    static func set(_ mask: UIInterfaceOrientationMask, retries: Int = 5) {
+    /// 强制旋转：更新白名单，并在多个时间点重复请求（全屏弹出/收起转场期间系统会忽略请求，
+    /// 只靠失败回调重试不可靠，所以固定间隔多点重发；新请求会让旧请求的计划全部作废）
+    static func set(_ mask: UIInterfaceOrientationMask) {
+        token += 1
+        let myToken = token
         allow(mask)
-        attempt(mask, remaining: retries)
-    }
-
-    private static func attempt(_ mask: UIInterfaceOrientationMask, remaining: Int) {
-        let work = {
-            let scenes = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-            guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
-                if remaining > 0 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { attempt(mask, remaining: remaining - 1) }
-                }
-                return
+        let schedule: [Double] = [0, 0.12, 0.35, 0.7, 1.1, 1.6, 2.3, 3.0]
+        for (i, delay) in schedule.enumerated() {
+            let work = {
+                guard token == myToken else { return }
+                request(mask)
             }
-            var vc: UIViewController? = scene.keyWindow?.rootViewController ?? scene.windows.first?.rootViewController
-            while let cur = vc {
-                cur.setNeedsUpdateOfSupportedInterfaceOrientations()
-                vc = cur.presentedViewController
-            }
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
-                if remaining > 0 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        attempt(mask, remaining: remaining - 1)
-                    }
-                }
+            if i == 0 {
+                if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
             }
         }
-        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+    }
+
+    private static func request(_ mask: UIInterfaceOrientationMask) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
+        var vc: UIViewController? = scene.keyWindow?.rootViewController ?? scene.windows.first?.rootViewController
+        while let cur = vc {
+            cur.setNeedsUpdateOfSupportedInterfaceOrientations()
+            vc = cur.presentedViewController
+        }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
     }
 }
 

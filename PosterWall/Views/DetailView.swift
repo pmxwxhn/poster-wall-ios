@@ -94,6 +94,8 @@ struct DetailView: View {
         }
         .navigationTitle(work.k)
         .navigationBarTitleDisplayMode(.inline)
+        // 小窗播放时隐藏底部标签栏，避免压住小窗进度条等控件
+        .toolbar(inlinePlaying ? .hidden : .automatic, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { store.toggleFav(work.k) } label: {
@@ -124,7 +126,15 @@ struct DetailView: View {
             )
         }
         .onChange(of: showFullPlayer) { _, open in
-            if !open { persistProgress(force: true) }
+            if !open {
+                persistProgress(force: true)
+                // 退出全屏：立刻强制恢复竖屏（多点重发，覆盖收起转场动画期间系统忽略请求的情况）
+                PlayerOrientation.set(.portrait)
+                // 转场结束后让小窗图层重绘当前画面并保持在播
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    if !showFullPlayer && inlinePlaying { player.refreshAfterReturn() }
+                }
+            }
         }
         .task(id: work.k) {
             PlaybackHistory.shared.touch(code: work.k, title: work.title)

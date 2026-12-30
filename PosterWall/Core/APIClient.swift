@@ -394,6 +394,24 @@ final class APIClient {
         return absolute("/api/wall/hls/\(key)/index.m3u8")
     }
 
+    /// 时长探测：NAS ffprobe 读容器头并缓存（/api/wall/duration/:key），返回秒数
+    func probeDuration(code: String, source: PlaySource) async -> Double? {
+        let key = ShotLoader.normCode(code) + "_\(source.id)"
+        guard let u = absolute("/api/wall/duration/\(key)") else { return nil }
+        var req = URLRequest(url: u)
+        req.timeoutInterval = 25
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        struct DurResp: Decodable {
+            let ok: Bool
+            let duration: Double?
+        }
+        guard let r = try? JSONDecoder().decode(DurResp.self, from: data), r.ok,
+              let d = r.duration, d > 1 else { return nil }
+        return d
+    }
+
     /// 字幕 VTT 地址（play.json 中路径相对 /wall-data/）
     func subtitleURL(_ path: String) -> URL? {
         if path.hasPrefix("http://") || path.hasPrefix("https://") { return URL(string: path) }
