@@ -51,16 +51,19 @@ final class ImageCache {
         }
         let task = Task<UIImage?, Never> { [weak self] in
             guard let self = self else { return nil }
-            // 失败重试一次（网络抖动 / 服务端短暂繁忙）
+            // 失败重试一次（网络抖动 / 服务端短暂繁忙）；404/403 说明该地址确实没图，不再重试
             for attempt in 0..<2 {
                 var req = URLRequest(url: url)
                 req.cachePolicy = .returnCacheDataElseLoad
                 req.timeoutInterval = 18
                 if let (data, resp) = try? await self.session.data(for: req),
-                   (resp as? HTTPURLResponse)?.statusCode == 200,
-                   let img = ImageCache.downsample(data: data, maxPixel: maxPixel) {
-                    self.cache.setObject(img, forKey: key as NSString, cost: data.count / 2)
-                    return img
+                   let http = resp as? HTTPURLResponse {
+                    if http.statusCode == 404 || http.statusCode == 403 { return nil }
+                    if http.statusCode == 200,
+                       let img = ImageCache.downsample(data: data, maxPixel: maxPixel) {
+                        self.cache.setObject(img, forKey: key as NSString, cost: data.count / 2)
+                        return img
+                    }
                 }
                 if attempt == 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
             }
@@ -119,6 +122,8 @@ struct CoverImage: View {
     var showProgress: Bool = false
     var fit: Bool = false
     var maxPixel: CGFloat = 520
+    /// 未加载出图片时不画灰色占位底（给外面叠了字母占位的头像用）
+    var transparentWhenEmpty: Bool = false
 
     @State private var image: UIImage?
 
@@ -129,7 +134,7 @@ struct CoverImage: View {
                     .resizable()
                     .interpolation(.medium)
                     .aspectRatio(contentMode: fit ? .fit : .fill)
-            } else {
+            } else if !transparentWhenEmpty {
                 Rectangle()
                     .fill(Color(.systemGray5).opacity(0.35))
                     .overlay {
@@ -152,6 +157,51 @@ struct CoverImage: View {
                 if !Task.isCancelled { image = img }
                 return
             }
+        }
+    }
+}
+
+/// 演员头像：本地头像优先（NAS 快、离线可用，公网也不受 GitHub 图源影响），远程头像兜底；
+/// 全部失败时显示首字渐变占位，不再出现空白灰圈
+struct ActorAvatarView: View {
+    let idx: Int
+    let actor: Actor
+    var maxPixel: CGFloat = 160
+
+    private var candidates: [URL] {
+        var out: [URL] = []
+        // 1) NAS 本地头像（/wall-avatars/<index>.webp）
+        if let u = APIClient.shared.absolute("/wall-avatars/\(idx).webp") { out.append(u) }
+        // 2) 索引里的远程头像（部分演员只有远程图）
+        if !actor.av.isEmpty, let u = APIClient.shared.absolute(actor.av) { out.append(u) }
+        var seen = Set<URL>()
+        return out.filter { seen.insert($0).inserted }
+    }
+
+    var body: some View {
+        ZStack {
+            placeholder
+            CoverImage(urls: candidates, maxPixel: maxPixel, transparentWhenEmpty: true)
+        }
+    }
+
+    private var placeholder: some View {
+        let h1 = Double((abs(idx) * 47) % 360) / 360.0
+        let h2 = Double((abs(idx) * 47 + 40) % 360) / 360.0
+        return ZStack {
+            LinearGradient(
+                colors: [
+                    Color(hue: h1, saturation: 0.55, brightness: 0.45),
+                    Color(hue: h2, saturation: 0.50, brightness: 0.32)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Text(String(actor.n.prefix(1)))
+                .font(.system(size: max(12, maxPixel * 0.30), weight: .bold))
+                .foregroundStyle(.white)
+                .minimumScaleFactor(0.4)
+                .lineLimit(1)
         }
     }
 }

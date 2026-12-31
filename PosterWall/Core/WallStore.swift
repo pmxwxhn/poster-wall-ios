@@ -349,6 +349,15 @@ final class WallStore: ObservableObject {
             let an = w.a.compactMap { names[safe: $0] }.joined(separator: " ")
             return "\(w.k) \(w.t) \(w.m) \(an) \(w.g)".lowercased()
         }
+        // 之前漏了这三个索引：导致「继续播放」拿不到作品（workByCode 恒为 nil）、演员标题回退匹配失效
+        titleLower = works.map { $0.t.lowercased() }
+        byCode.removeAll(keepingCapacity: true)
+        for w in works { byCode[w.k] = w }
+        actorIndexMap.removeAll(keepingCapacity: true)
+        for (i, a) in actors.enumerated() {
+            actorIndexMap[a.n] = i
+            if !a.ov.isEmpty, actorIndexMap[a.ov] == nil { actorIndexMap[a.ov] = i }
+        }
     }
 
     func actorNames(_ work: Work) -> [String] {

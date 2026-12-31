@@ -28,23 +28,24 @@ struct WallGridView: View {
                 .navigationTitle("海报墙")
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $filters.query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "番号 / 演员 / 片商 / 标题")
-                // 右上角按钮放在系统导航栏右侧（位置不变）；隐藏 iOS 26 给工具栏项自动加的共享玻璃底，
-                // 保留自绘毛玻璃胶囊（与上一版样式一致）
+                // 右上角玻璃按钮放回系统导航栏（= build 20 的原样写法：系统玻璃底 + 自绘胶囊叠加才有通透玻璃感，
+                // 之前用 sharedBackgroundVisibility(.hidden) 关掉系统底反而变成不透明色块）
                 .toolbar {
-                    if #available(iOS 26.0, *) {
-                        ToolbarItem(placement: .topBarTrailing) { topRightBar }
-                            .sharedBackgroundVisibility(.hidden)
-                    } else {
-                        ToolbarItem(placement: .topBarTrailing) { topRightBar }
-                    }
+                    ToolbarItem(placement: .topBarTrailing) { topRightBar }
                 }
+                // 下滑隐藏整个底部标签栏（不用 iOS 26 的「收缩成一个按钮」）
+                .toolbar(chrome.hideTabBar ? Visibility.hidden : Visibility.visible, for: .tabBar)
                 .navigationDestination(for: Work.self) { w in
                     DetailView(work: w)
                 }
                 .sheet(isPresented: $showFilters) { FilterSheet(filters: $filters).environmentObject(store) }
                 .sheet(isPresented: $showLayout) { LayoutSheet() }
                 .sheet(isPresented: $showAccount) { AccountSheet().environmentObject(store) }
-                .refreshable { await store.load(force: true) }
+                .refreshable {
+                    await store.load(force: true)
+                    carousel = store.carouselWorks
+                    recompute(immediate: true)
+                }
                 .task {
                     await store.load()
                     carousel = store.carouselWorks
@@ -356,7 +357,7 @@ struct WallGridView: View {
         if !items.isEmpty {
             let cardW = max(150, (UIScreen.main.bounds.width - 32 - 14) / 2)
             VStack(alignment: .leading, spacing: 10) {
-                Text("继续观看")
+                Text("继续播放")
                     .font(.system(size: 20, weight: .bold))
                     .padding(.horizontal, 16)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -547,7 +548,7 @@ struct WallGridView: View {
         .padding(5)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.8))
-        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
     }
 
     private func barButton(_ icon: String, tint: Color, action: @escaping () -> Void) -> some View {

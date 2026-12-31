@@ -84,6 +84,10 @@ struct FilterResultsView: View {
             )
             .ignoresSafeArea()
         )
+        .refreshable {
+            await store.load(force: true)
+            compute()
+        }
         .contentMargins(.bottom, 90, for: .scrollContent)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)

@@ -57,8 +57,13 @@ struct MainTabView: View {
             }
         }
         .tint(.pink)
-        .tabBarMinimizeBehavior(.onScrollDown)
+        // 不要「收缩成按钮」的形态：下滑时在 WallGridView 里通过 .toolbar(.hidden, for: .tabBar) 整条隐藏
+        .tabBarMinimizeBehavior(.never)
         .environmentObject(chrome)
+        .onChange(of: tab) { _, _ in
+            if chrome.hideTabBar { chrome.hideTabBar = false }
+            if chrome.hideTopBar { chrome.hideTopBar = false }
+        }
     }
 
     /// iOS 18–25：自绘玻璃底栏（内容延伸到屏幕底部，真实背景模糊）

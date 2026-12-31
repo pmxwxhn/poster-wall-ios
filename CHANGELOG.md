@@ -5,6 +5,18 @@
 
 ---
 
+## V0.0.9 — 2026-12-31
+
+### 修复（build 23 · 公网播放 / 演员头像 / 下拉刷新 / 顶栏玻璃 / 继续播放 / 底栏整条隐藏）
+- **公网播放失败 CoreMediaErrorDomain -12881**：根因是 HLS 播放列表/分段被送进了 `StreamResourceLoader`（自定义 `pwstream://` scheme）；AVFoundation 不允许 HLS 走资源代理（只允许自定义 scheme 填 m3u8 本身，分段必须直连），否则直接报 -12881。现 HLS 模式一律直连 `http(s)://`，登录态改为把 `HTTPCookieStorage` 里对应域名的 Cookie 通过 `AVURLAssetHTTPCookiesKey` + `AVURLAssetHTTPHeaderFieldsKey`（`AVURLAssetHTTPHeaderFieldsKey`）交给 AVPlayer，播放列表与后续分段一起带 Cookie（公网 `jw_pub` 网关可过）
+- **演员头像大量加载不出**：旧逻辑是「`av` 字段为空就直接画首字占位，有 `av` 就优先远程图（GitHub raw / jdbstatic）」——2097 位无 `av` 的演员即使 NAS 有本地头像也不去加载，有 `av` 的在公网也常被 GitHub 图源拖死/失败。新增 `ActorAvatarView`：**NAS 本地头像 `/wall-avatars/<idx>.webp` 优先 → 远程 `av` 兜底 → 都失败才显示首字渐变占位**（占位在下层，图加载成功即覆盖）；`ImageCache` 遇 404/403 不再重试等待；演员页与筛选面板统一使用
+- **下拉刷新**：首页（同时刷新轮播与当前列表）、演员页、演员作品页、筛选结果页（详情点片商/导演/系列/演员/类别进入的页面）均加 `.refreshable { await store.load(force: true) … }`，刷新后重算列表
+- **首页右上角按钮样式恢复**：上一版用 `sharedBackgroundVisibility(.hidden)` 关掉系统工具栏底反而变成不透明色块；现改回 **build 20 的原样写法**（`ToolbarItem(.topBarTrailing) { topRightBar }`，系统玻璃底 + 自绘 `ultraThinMaterial` 胶囊叠加、shadow 8/y3），即当初做出玻璃效果的那一版
+- **「继续播放」板块不出现**：`WallStore.buildHaystack()` 只填了搜索文本，**从未填 `byCode` 索引**（`titleLower`、`actorIndexMap` 同样漏了），导致 `workByCode(rec.code)` 恒为 nil、继续播放列表永远为空；现三个索引一起补齐，标题改为「继续播放」
+- **底栏改为整条自动隐藏**：去掉 iOS 26 的「收缩成一个按钮」（`.tabBarMinimizeBehavior(.never)`），首页下滑时通过 `.toolbar(chrome.hideTabBar ? .hidden : .visible, for: .tabBar)` **整条隐藏标签栏**，上滑/回顶恢复；切换标签页时重置隐藏状态（iOS 18–25 的自绘底栏仍走上滑淡出位移）
+- 版本号 V0.0.9（build 23）
+
+
 ## V0.0.9 — 2026-12-30
 
 ### 修复（build 22 · 统一走 HLS 出画面 / 总时长 / 全屏返回竖屏与小窗重绘）

@@ -517,11 +517,23 @@ final class PlayerModel: ObservableObject {
         isBuffering = true
         isNative = false
         hlsBase = base
-        usingProxy = proxy
+        usingProxy = proxy && !hlsMode
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         let asset: AVURLAsset
-        if proxy, let proxied = StreamResourceLoader.proxiedURL(url) {
+        if hlsMode {
+            // HLS 播放列表/分段不能走自定义 scheme 资源代理（AVFoundation 直接报 CoreMediaErrorDomain -12881），
+            // 公网需要登录 Cookie → 通过 AVURLAsset 选项把 Cookie 交给 AVPlayer（播放列表与分段一起生效）
+            self.loader = nil
+            var opts: [String: Any] = [:]
+            let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
+            if !cookies.isEmpty {
+                opts[AVURLAssetHTTPCookiesKey] = cookies
+                let header = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                opts["AVURLAssetHTTPHeaderFieldsKey"] = ["Cookie": header]
+            }
+            asset = AVURLAsset(url: url, options: opts)
+        } else if proxy, let proxied = StreamResourceLoader.proxiedURL(url) {
             let loader = StreamResourceLoader()
             self.loader = loader
             asset = AVURLAsset(url: proxied)

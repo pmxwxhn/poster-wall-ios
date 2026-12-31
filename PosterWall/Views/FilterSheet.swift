@@ -332,24 +332,9 @@ struct FilterSheet: View {
             filters.actor = on ? nil : idx
         } label: {
             HStack(spacing: 9) {
-                ZStack {
-                    if a.av.isEmpty {
-                        Circle().fill(
-                            LinearGradient(
-                                colors: [Color(red: 0.91, green: 0.24, blue: 0.55), Color(red: 0.36, green: 0.25, blue: 0.84)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        Text(String(a.n.prefix(1)))
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                    } else {
-                        CoverImage(urls: avatarURLs(idx, a), maxPixel: 140)
-                    }
-                }
-                .frame(width: 30, height: 30)
-                .clipShape(Circle())
+                ActorAvatarView(idx: idx, actor: a, maxPixel: 120)
+                    .frame(width: 30, height: 30)
+                    .clipShape(Circle())
                 VStack(alignment: .leading, spacing: 1) {
                     Text(a.n).font(.caption).lineLimit(1).foregroundStyle(.primary)
                     Text("\(a.c) 部 · ★ \(String(format: "%.2f", a.s))")
@@ -368,13 +353,6 @@ struct FilterSheet: View {
             )
         }
         .buttonStyle(.plain)
-    }
-
-    private func avatarURLs(_ idx: Int, _ a: Actor) -> [URL] {
-        var out: [URL] = []
-        if let u = APIClient.shared.actorAvatar(idx, actor: a) { out.append(u) }
-        if let u = APIClient.shared.actorAvatar(idx) { out.append(u) }
-        return out
     }
 
     // MARK: - 片商 / 系列

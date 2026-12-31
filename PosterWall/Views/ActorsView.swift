@@ -99,6 +99,10 @@ struct ActorsView: View {
             .navigationTitle("演员")
             .searchable(text: $query, prompt: "搜索演员")
             .onChange(of: query) { _, _ in limit = 120 }
+            .refreshable {
+                await store.load(force: true)
+                limit = 120
+            }
             .contentMargins(.bottom, 100, for: .scrollContent)
         }
     }
@@ -132,19 +136,10 @@ struct ActorsView: View {
 
     private func actorCard(_ idx: Int, _ a: Actor) -> some View {
         VStack(spacing: 6) {
-            ZStack {
-                if a.av.isEmpty {
-                    Circle().fill(placeholderGradient(idx))
-                    Text(String(a.n.prefix(1)))
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(.white)
-                } else {
-                    CoverImage(urls: avatarURLs(idx, a), maxPixel: 160)
-                }
-            }
-            .frame(width: 88, height: 88)
-            .clipShape(Circle())
-            .overlay(Circle().strokeBorder(.white.opacity(0.14), lineWidth: 1))
+            ActorAvatarView(idx: idx, actor: a, maxPixel: 180)
+                .frame(width: 88, height: 88)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.14), lineWidth: 1))
             Text(a.n)
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
@@ -163,25 +158,6 @@ struct ActorsView: View {
         }
     }
 
-    private func placeholderGradient(_ idx: Int) -> LinearGradient {
-        let h1 = Double((idx * 47) % 360) / 360.0
-        let h2 = Double((idx * 47 + 40) % 360) / 360.0
-        return LinearGradient(
-            colors: [
-                Color(hue: h1, saturation: 0.55, brightness: 0.45),
-                Color(hue: h2, saturation: 0.50, brightness: 0.32)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
-    private func avatarURLs(_ idx: Int, _ a: Actor) -> [URL] {
-        var out: [URL] = []
-        if let u = APIClient.shared.actorAvatar(idx, actor: a) { out.append(u) }
-        if let u = APIClient.shared.actorAvatar(idx) { out.append(u) }
-        return out
-    }
 }
 
 struct ActorWorksView: View {
@@ -247,6 +223,14 @@ struct ActorWorksView: View {
                 endPoint: .bottomTrailing
             ).ignoresSafeArea()
         )
+        .refreshable {
+            await store.load(force: true)
+            var f = WallFilters()
+            f.actor = actorIndex
+            f.sort = sort
+            list = store.filtered(f)
+            shown = 48
+        }
         .contentMargins(.bottom, 100, for: .scrollContent)
         .navigationTitle(actorName)
         .navigationBarTitleDisplayMode(.inline)
