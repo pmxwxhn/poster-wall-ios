@@ -53,10 +53,19 @@ App 启动时会并发探测局域网与公网，局域网优先、不通自动�
 
 ### GitHub Actions（推荐，无需 Mac）
 
-Push 到 `main` 或手动触发 **Build PosterWall iOS** 工作流，macOS Runner 会执行 `xcodebuild archive` 并上传未签名 IPA：
+Push 到 `main` 或手动触发 **Build PosterWall iOS** 工作流，macOS Runner 用 `xcodebuild build`（缓存 DerivedData + 还原源文件 mtime 做增量编译）构建未签名 IPA，并自动：
 
-- 构建产物：`PosterWall-IPA` 工件中的 `PosterWall.ipa`
+- **固定免登录下载地址（推荐）**：https://github.com/pmxwxhn/poster-wall-ios/releases/download/ios-latest/PosterWall.ipa
+  （每次成功构建覆盖滚动 Release `ios-latest` 里的 `PosterWall.ipa`，Release 页：https://github.com/pmxwxhn/poster-wall-ios/releases/tag/ios-latest ）
+- 构建产物工件：`PosterWall-IPA`
 - 失败时额外上传 `xcodebuild-log` 工件，便于定位编译问题
+
+本机也可一键取最新 IPA（无需登录）：
+
+```bash
+python scripts/get_ipa.py          # 下载到 build/latest/PosterWall-<版本>-<build>.ipa（并同步 PosterWall.ipa）
+python scripts/get_ipa.py --wait   # 先等最新一次构建跑完再下载
+```
 
 ### 本地 Xcode
 
