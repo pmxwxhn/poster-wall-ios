@@ -6,6 +6,14 @@
 
 ---
 
+## V0.0.12 — 2027-01-01
+
+### 构建流程优化（build 26 · 真正增量编译）
+- 实测 `xcodebuild archive` 即使命中 DerivedData 缓存仍耗时 2m10s（archive 动作默认做 clean build，缓存起不到作用）；改为 `xcodebuild build`（`-destination 'generic/platform=iOS'`，无 clean）+ 直接从 `build/dd/Build/Products/Release-iphoneos/PosterWall.app` 取产物打包 IPA，实现真正增量编译
+- 其余同 V0.0.11（DerivedData 缓存、滚动 Release `ios-latest` 固定免登录下载、`scripts/get_ipa.py`）
+- 版本号 V0.0.12（build 26）
+
+
 ## V0.0.11 — 2027-01-01
 
 ### 构建流程优化（build 25 · 增量构建 + 固定免登录下载）

@@ -41,22 +41,23 @@ jobs:
           restore-keys: |
             dd-v1-${{ runner.os }}-
 
-      - name: Archive (no codesign, incremental)
+      # 注意：xcodebuild archive 每次都会做 clean build，缓存 DerivedData 也省不了编译时间；
+      # 改用 build 动作（真正增量）后直接从 DerivedData 产物目录取 .app 打包。
+      - name: Build Release (no codesign, incremental)
         run: |
           set -uo pipefail
           mkdir -p build
-          # 只清产物，不清 DerivedData（保留增量编译缓存）
-          rm -rf build/PosterWall.xcarchive build/ipa build/PosterWall.ipa
+          rm -rf build/ipa build/PosterWall.ipa
           set +e
           xcodebuild -project PosterWall.xcodeproj \
             -scheme PosterWall \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build/dd \
-            -archivePath build/PosterWall.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            archive 2>&1 | tee build/xcodebuild.log
+            build 2>&1 | tee build/xcodebuild.log
           RC=${PIPESTATUS[0]}
           set -e
           if [ "$RC" -ne 0 ]; then
@@ -69,12 +70,13 @@ jobs:
             done
             exit "$RC"
           fi
-          test -f build/PosterWall.xcarchive/Products/Applications/PosterWall.app/PosterWall
+          test -f build/dd/Build/Products/Release-iphoneos/PosterWall.app/PosterWall
+          grep -E "CompileSwift|SwiftCompile|Ld |CodeSign" build/xcodebuild.log | wc -l || true
 
       - name: Read app version
         id: ver
         run: |
-          PLIST=build/PosterWall.xcarchive/Products/Applications/PosterWall.app/Info.plist
+          PLIST=build/dd/Build/Products/Release-iphoneos/PosterWall.app/Info.plist
           V=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")
           B=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")
           echo "version=$V" >> "$GITHUB_OUTPUT"
@@ -85,7 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/ipa/Payload
-          cp -R build/PosterWall.xcarchive/Products/Applications/PosterWall.app build/ipa/Payload/
+          cp -R build/dd/Build/Products/Release-iphoneos/PosterWall.app build/ipa/Payload/
           (cd build/ipa && zip -qry ../PosterWall.ipa Payload)
           ls -lh build/PosterWall.ipa
 
