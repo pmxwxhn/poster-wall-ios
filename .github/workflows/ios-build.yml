@@ -5,6 +5,9 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Xcode Release -> unsigned IPA
@@ -28,19 +31,32 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos || true
 
-      - name: Archive (no codesign)
+      # 增量构建：缓存 DerivedData。源码一改 key 就变（不会命中精确 key），
+      # 靠 restore-keys 前缀恢复「上一次」缓存，再只编译改动的文件。
+      - name: Restore DerivedData cache
+        uses: actions/cache@v4
+        with:
+          path: build/dd
+          key: dd-v1-${{ runner.os }}-${{ hashFiles('PosterWall/**/*.swift', 'PosterWall.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            dd-v1-${{ runner.os }}-
+
+      - name: Archive (no codesign, incremental)
         run: |
           set -uo pipefail
           mkdir -p build
+          # 只清产物，不清 DerivedData（保留增量编译缓存）
+          rm -rf build/PosterWall.xcarchive build/ipa build/PosterWall.ipa
           set +e
           xcodebuild -project PosterWall.xcodeproj \
             -scheme PosterWall \
             -configuration Release \
             -sdk iphoneos \
+            -derivedDataPath build/dd \
             -archivePath build/PosterWall.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            clean archive 2>&1 | tee build/xcodebuild.log
+            archive 2>&1 | tee build/xcodebuild.log
           RC=${PIPESTATUS[0]}
           set -e
           if [ "$RC" -ne 0 ]; then
@@ -54,6 +70,16 @@ jobs:
             exit "$RC"
           fi
           test -f build/PosterWall.xcarchive/Products/Applications/PosterWall.app/PosterWall
+
+      - name: Read app version
+        id: ver
+        run: |
+          PLIST=build/PosterWall.xcarchive/Products/Applications/PosterWall.app/Info.plist
+          V=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")
+          B=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "build=$B" >> "$GITHUB_OUTPUT"
+          echo "App version: $V ($B)"
 
       - name: Pack unsigned IPA
         run: |
@@ -70,6 +96,47 @@ jobs:
           path: build/PosterWall.ipa
           if-no-files-found: error
           retention-days: 30
+
+      # 滚动 Release：固定免登录下载地址，每次成功构建覆盖同一个 PosterWall.ipa
+      # https://github.com/<repo>/releases/download/ios-latest/PosterWall.ipa
+      - name: Publish to rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          BUILD: ${{ steps.ver.outputs.build }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          NOTES=$(printf '%s\n' \
+            "**PosterWall $VERSION ($BUILD)**" \
+            "" \
+            "- Commit: \`${SHA:0:7}\`" \
+            "- 构建时间: $(date -u '+%Y-%m-%d %H:%M UTC')" \
+            "- IPA 下载: https://github.com/$REPO/releases/download/ios-latest/PosterWall.ipa" \
+            "" \
+            "自动滚动更新的「最新构建」：每次成功构建都会覆盖这里的 PosterWall.ipa。历史版本见 Actions 的 Artifacts。")
+          if gh release view ios-latest --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload ios-latest build/PosterWall.ipa --repo "$REPO" --clobber
+            gh release edit ios-latest --repo "$REPO" \
+              --title "PosterWall iOS · 最新构建 (v$VERSION / $BUILD)" \
+              --notes "$NOTES"
+          else
+            gh release create ios-latest build/PosterWall.ipa --repo "$REPO" \
+              --title "PosterWall iOS · 最新构建 (v$VERSION / $BUILD)" \
+              --notes "$NOTES" --prerelease
+          fi
+
+      - name: Write summary
+        if: success()
+        run: |
+          {
+            echo "### PosterWall v${{ steps.ver.outputs.version }} (${{ steps.ver.outputs.build }})"
+            echo ""
+            echo "- IPA 固定下载（免登录）: https://github.com/${{ github.repository }}/releases/download/ios-latest/PosterWall.ipa"
+            echo "- Release 页面: https://github.com/${{ github.repository }}/releases/tag/ios-latest"
+            echo "- 本次运行: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build log on failure
         if: failure()

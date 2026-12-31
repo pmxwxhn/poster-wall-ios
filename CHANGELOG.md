@@ -6,6 +6,18 @@
 
 ---
 
+## V0.0.11 — 2027-01-01
+
+### 构建流程优化（build 25 · 增量构建 + 固定免登录下载）
+- **GitHub Actions 增量构建**：用 `actions/cache@v4` 缓存 `DerivedData`（`build/dd`，key 按 Swift 文件/project.pbxproj 哈希，`restore-keys` 回退到上一次缓存），去掉 `clean`，只清 xcarchive/ipa 产物；后续只编译改动文件
+- **固定免登录下载地址**：每次成功构建自动把 IPA 发布到滚动 Release `ios-latest`（覆盖同一个 `PosterWall.ipa`）：
+  `https://github.com/pmxwxhn/poster-wall-ios/releases/download/ios-latest/PosterWall.ipa`
+  （Release 页 `/releases/tag/ios-latest`；历史版本仍保留在 Actions Artifacts）
+- **本机一键取包脚本**：新增 `scripts/get_ipa.py`（`--wait` 等当前构建完成，自动下载最新 IPA 到 `build/latest/PosterWall-<版本>-<build>.ipa` 并同步 `PosterWall.ipa`；纯标准库、无需登录 token）
+- workflow 增加 `permissions: contents: write`、读取 App 实际版本号并写入 Job Summary
+- 版本号 V0.0.11（build 25）
+
+
 ## V0.0.10 — 2026-12-31
 
 ### 版本号规范（build 24）
