@@ -1,9 +1,18 @@
 # 更新日志 · Changelog
 
-本项目采用 `V0.0.x` 小版本递增：**每次改动都会叠加版本号，并同步更新本文件**。
+本项目采用三段式版本号递增：**每次改动都必递增版本号，并同步更新本文件**。
+规则：`MARKETING_VERSION` 按 `0.0.9 → 0.0.10 → 0.0.11 …`（第三位逢 10 进位，不再停留在 0.0.9）；`CURRENT_PROJECT_VERSION`（build 号）同步 +1。
 版本号写在 `PosterWall.xcodeproj/project.pbxproj` 的 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`，App 内「设置 → 关于」可查看。
 
 ---
+
+## V0.0.10 — 2026-12-31
+
+### 版本号规范（build 24）
+- 纠正此前把多次迭代都挂在 V0.0.9 下的问题：自本次起每次迭代递增 `MARKETING_VERSION`（0.0.9 → 0.0.10 → 0.0.11…），build 号同步递增
+- 本次无功能改动，仅版本号 V0.0.10（build 24），用于验证 App 内「设置 → 关于」显示已从 0.0.9 进位为 0.0.10
+- 版本号 V0.0.10（build 24）
+
 
 ## V0.0.9 — 2026-12-31
 
