@@ -3,3 +3,10 @@ build/
 *.xcuserstate
 **/xcuserdata/
 .xcodeproj/project.xcworkspace/xcuserdata/
+
+# python
+__pycache__/
+*.pyc
+
+# local downloaded builds
+build/
