@@ -291,6 +291,10 @@ final class PlayerModel: ObservableObject {
     @Published var rate: Float = 1.0
     @Published var isNative = false
     @Published var isBuffering = false
+    /// 加载阶段提示文案（仅「首次播放」才提示连接 NAS 较慢，重载/续播/跳转各有对应文案）
+    @Published var loadHint: String = ""
+    /// 本次 App 运行期间已经发起过播放的片源（code_id），用于区分首次加载与再次加载
+    private static var seenSourceKeys = Set<String>()
 
     /// 当前是否处于设备端解码模式；是则视图挂 MkvPlayerEngine 的 sample buffer 图层
     var nativeLayer: AVSampleBufferDisplayLayer? { isNative ? mkv.displayLayer : nil }
@@ -350,7 +354,18 @@ final class PlayerModel: ObservableObject {
         hlsMode = false
         hlsBase = 0
         pendingNativeSeekTarget = nil
-        startHLS(code: code, source: source, at: start, keepTotal: 0)
+        let key = sourceKey(code, source)
+        let first = !Self.seenSourceKeys.contains(key)
+        Self.seenSourceKeys.insert(key)
+        let hint: String
+        if first {
+            hint = "首次播放需连接 NAS，请稍候"
+        } else if start > 5 {
+            hint = "正在继续上次的播放进度…"
+        } else {
+            hint = "正在连接片源…"
+        }
+        startHLS(code: code, source: source, at: start, keepTotal: 0, hint: hint)
         // 并行向 NAS 要总时长（ffprobe 缓存，~0.1–2.5s），拿到后填进度条范围
         probeDuration(code: code, source: source)
     }
@@ -375,7 +390,9 @@ final class PlayerModel: ObservableObject {
 
     func retry() {
         if let req = lastPlayRequest {
-            loadPlay(code: req.code, source: req.source, startAt: 0)
+            // 失败重试从当前位置续播（此前是回到片头重来，暂停后续播遇到失败会被退回 00:00）
+            let resumeAt = hlsMode ? max(0, currentTime - 1) : 0
+            loadPlay(code: req.code, source: req.source, startAt: resumeAt)
             return
         }
         if let orig = originalURL {
@@ -478,7 +495,7 @@ final class PlayerModel: ObservableObject {
     }
 
     /// 开启一个从 at 秒开始的 NAS HLS 会话（会话内时间 0 = 内容 at 附近）
-    private func startHLS(code: String, source: PlaySource, at contentTime: Double, keepTotal: Double) {
+    private func startHLS(code: String, source: PlaySource, at contentTime: Double, keepTotal: Double, hint: String = "正在连接片源…") {
         let target = max(0, contentTime)
         let ss = Int(target / 2.0) * 2
         guard let u = APIClient.shared.hlsURL(code: code, source: source, ss: ss) else {
@@ -490,7 +507,7 @@ final class PlayerModel: ObservableObject {
         let base = Double(ss)
         var local = target - base
         if local < 0.35 { local = 0 }
-        beginLoad(u, proxy: true, base: base, totalHint: max(keepTotal, knownDuration), localStart: local)
+        beginLoad(u, proxy: true, base: base, totalHint: max(keepTotal, knownDuration), localStart: local, hint: hint)
     }
 
     func load(_ url: URL, startAt: Double = 0) {
@@ -506,9 +523,10 @@ final class PlayerModel: ObservableObject {
         beginLoad(url, proxy: proxy, base: 0, totalHint: max(duration, knownDuration), localStart: pendingStart)
     }
 
-    private func beginLoad(_ url: URL, proxy: Bool, base: Double, totalHint: Double, localStart: Double) {
+    private func beginLoad(_ url: URL, proxy: Bool, base: Double, totalHint: Double, localStart: Double, hint: String = "正在连接片源…") {
         errorText = ""
         isReady = false
+        loadHint = hint
         currentTime = base + max(0, localStart)
         pendingStart = max(0, localStart)
         duration = max(0, totalHint)
@@ -569,7 +587,7 @@ final class PlayerModel: ObservableObject {
                         let keep = max(self.duration, self.knownDuration)
                         let base = self.hlsBase
                         let local = max(0, self.currentTime - base)
-                        self.beginLoad(orig, proxy: false, base: base, totalHint: keep, localStart: local)
+                        self.beginLoad(orig, proxy: false, base: base, totalHint: keep, localStart: local, hint: "正在重新连接片源…")
                         return
                     }
                     let err = item.error as NSError?
@@ -682,7 +700,7 @@ final class PlayerModel: ObservableObject {
                 }
             }
             // 超出已生成区间（向前跳 / 跳出当前会话起点）→ 新开一个从目标位置开始的 HLS 会话
-            startHLS(code: req.code, source: req.source, at: target, keepTotal: max(duration, knownDuration))
+            startHLS(code: req.code, source: req.source, at: target, keepTotal: max(duration, knownDuration), hint: "正在定位到目标位置…")
             return
         }
         let t = CMTime(seconds: target, preferredTimescale: 600)
@@ -1010,7 +1028,19 @@ struct InlinePlayerView: View {
             }
             .padding(10)
             Spacer()
-            if model.isReady {
+            if model.isReady && model.isBuffering {
+                // 暂停续播 / 拖动后等待数据：显示「缓冲中」，不再套用首次加载的提示
+                VStack(spacing: 8) {
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial).frame(width: 54, height: 54)
+                        ProgressView().tint(.white)
+                    }
+                    Text("缓冲中…")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .allowsHitTesting(false)
+            } else if model.isReady {
                 Button { model.togglePlay() } label: {
                     ZStack {
                         Circle().fill(.ultraThinMaterial).frame(width: 54, height: 54)
@@ -1127,14 +1157,20 @@ struct PlayerScreen: View {
             })
             .ignoresSafeArea()
 
-            // 缓冲中（起播后卡顿等待数据时）显示小转圈
-            if model.isBuffering && model.isReady && model.errorText.isEmpty {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.white)
-                    .padding(14)
-                    .background(.black.opacity(0.35), in: Circle())
-                    .allowsHitTesting(false)
+            // 缓冲中（起播后卡顿等待数据时，如暂停续播/拖动后）：控制层收起时显示小转圈 +「缓冲中」，
+            // 控制层展开时由中央状态提示接管，避免两层叠加
+            if model.isBuffering && model.isReady && model.errorText.isEmpty && !showControls {
+                VStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                    Text("缓冲中…")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 16))
+                .allowsHitTesting(false)
             }
 
             PlayerGestureOverlay(
@@ -1428,7 +1464,20 @@ struct PlayerScreen: View {
     @ViewBuilder
     private var centerButton: some View {
         if model.isReady {
-            if !model.isPlaying {
+            if model.isBuffering {
+                // 已就绪但等待数据（暂停续播、拖动后重新缓冲）：只提示「缓冲中」，不再出现首次加载文案
+                VStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                    Text("缓冲中…")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .padding(.horizontal, 22).padding(.vertical, 14)
+                .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 18))
+                .allowsHitTesting(false)
+            } else if !model.isPlaying {
                 Button {
                     model.togglePlay()
                     scheduleHide()
@@ -1457,7 +1506,7 @@ struct PlayerScreen: View {
                 Text("正在加载片源…")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.9))
-                Text("首次播放需连接 NAS，请稍候")
+                Text(model.loadHint.isEmpty ? "请稍候" : model.loadHint)
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.55))
             }
