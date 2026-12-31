@@ -6,6 +6,15 @@
 
 ---
 
+## V0.0.13 — 2027-01-01
+
+### 构建流程优化（build 27 · mtime 还原让缓存真正生效）
+- 实测仅缓存 DerivedData 仍会全量重编（约 3m10s）：fresh checkout 把所有源文件 mtime 刷成当前时间，Xcode 判定全部过期
+- 新增 `scripts/xcode_mtime_sync.py`：构建后记录每个跟踪文件（`PosterWall/**` + `project.pbxproj`）的 sha256 与原 mtime 到 `build/dd/source-manifest.json`；下次恢复缓存后，对内容未变的文件还原上次 mtime（Xcode 跳过），内容变化的文件保留新时间（只重编改动文件）
+- workflow 在 Restore cache 后执行 `restore`、构建成功后执行 `record`（随缓存保存）
+- 版本号 V0.0.13（build 27）
+
+
 ## V0.0.12 — 2027-01-01
 
 ### 构建流程优化（build 26 · 真正增量编译）

@@ -43,6 +43,11 @@ jobs:
 
       # 注意：xcodebuild archive 每次都会做 clean build，缓存 DerivedData 也省不了编译时间；
       # 改用 build 动作（真正增量）后直接从 DerivedData 产物目录取 .app 打包。
+      # checkout 会把源文件 mtime 刷成当前时间，导致 Xcode 认为全部过期而全量重编。
+      # 恢复缓存后把「内容未变」的文件 mtime 还原为上次构建时的时间，Xcode 才会跳过它们。
+      - name: Restore source mtimes for incremental build
+        run: python3 scripts/xcode_mtime_sync.py restore --manifest build/dd/source-manifest.json
+
       - name: Build Release (no codesign, incremental)
         run: |
           set -uo pipefail
@@ -72,6 +77,9 @@ jobs:
           fi
           test -f build/dd/Build/Products/Release-iphoneos/PosterWall.app/PosterWall
           grep -E "CompileSwift|SwiftCompile|Ld |CodeSign" build/xcodebuild.log | wc -l || true
+
+      - name: Record source mtimes for next incremental build
+        run: python3 scripts/xcode_mtime_sync.py record --manifest build/dd/source-manifest.json
 
       - name: Read app version
         id: ver
